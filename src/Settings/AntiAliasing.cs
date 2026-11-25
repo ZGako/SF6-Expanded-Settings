@@ -1,4 +1,4 @@
-﻿using SF6_Plugin_Core.UI.InjectionShared;
+using SF6_Plugin_Core.UI.InjectionShared;
 using SF6_Plugin_Core.UI.Localization;
 using SF6_Plugin_Core.UI.OptionsSettings.Core;
 using SF6_Plugin_Core.UI.OptionsSettings.CustomOptions;
@@ -74,15 +74,14 @@ public static class AntiAliasing
         try
         {
             OptionsSettingsManager.RegisterModification([(int)app.Option.TabType.Graphic, 5], eliminRequest);
+            _modificationRequests.Add(eliminRequest);
             OptionsSettingsManager.RegisterModification([(int)app.Option.TabType.Graphic, 5], appendReq);
+            _modificationRequests.Add(appendReq);
         }
         catch (Exception ex)
         {
             API.LogError(ex.ToString());
         }
-
-        _modificationRequests.Add(eliminRequest);
-        _modificationRequests.Add(appendReq);
     }
 
     public static void Unload()

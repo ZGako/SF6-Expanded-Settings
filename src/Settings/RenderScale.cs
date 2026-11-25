@@ -1,4 +1,4 @@
-﻿using SF6_Plugin_Core.UI.InjectionShared;
+using SF6_Plugin_Core.UI.InjectionShared;
 using SF6_Plugin_Core.UI.Localization;
 using SF6_Plugin_Core.UI.OptionsSettings.Core;
 using SF6_Plugin_Core.UI.OptionsSettings.CustomOptions;
@@ -115,10 +115,11 @@ public static class RenderScale
                 .AddTranslation(via.Language.LatinAmericanSpanish,
                     "Ajusta la escala de renderizado del juego. Este ajuste solo es compatible si la 'Resolución interna' está configurada en 5.");
 
+        var startingScale = Math.Clamp((int)MathF.Round(via.render.Renderer.RenderConfig.ImageQualityRate * 100f), 1, 300);
         var imageQualityRateNode = new UICustomOptionsValueNode(IQR_SLIDER, new SliderOptionInitializer(
             iqrMessage,
             iqrDescription,
-            1, 300, (int)(via.render.Renderer.RenderConfig.ImageQualityRate * 100), 125
+            1, 300, startingScale, 125
         ));
         imageQualityRateNode.AddHook(
             new OnDisableReasonHookRequest(() =>
@@ -134,13 +135,12 @@ public static class RenderScale
         try
         {
             OptionsSettingsManager.RegisterModification([(int)app.Option.TabType.Graphic, 6], appendReq);
+            _modificationRequests.Add(appendReq);
         }
         catch (Exception ex)
         {
             API.LogError(ex.ToString());
         }
-
-        _modificationRequests.Add(appendReq);
     }
 
     public static void Unload()

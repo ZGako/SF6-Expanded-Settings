@@ -1,4 +1,4 @@
-﻿global using System;
+global using System;
 global using System.Collections.Generic;
 global using System.Runtime.InteropServices;
 global using System.Linq;
@@ -17,6 +17,8 @@ namespace SF6_EXS;
 
 public class ExpandedSettings
 {
+    private static int _isUnloaded;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void InitializePlugin()
     {
@@ -43,6 +45,7 @@ public class ExpandedSettings
     {
         // Unsubscribe from Core events/singletons so Core holds zero references to this assembly
         CoreLifecycle.OnCoreUnloading -= PluginExitPoint;
+        GameSingletonManager.UnregisterOptionManager(InitializeExtraSettings, UnloadExtraSettings);
         API.LogInfo("Unloading ExtendedSettings C# plugin...");
 
         UnloadExtraSettings();
@@ -52,6 +55,7 @@ public class ExpandedSettings
     [PluginEntryPoint]
     public static void PluginEntryPoint()
     {
+        Volatile.Write(ref _isUnloaded, 0);
         var currentALC = AssemblyLoadContext.GetLoadContext(Assembly.GetExecutingAssembly());
         if (currentALC == null)
         {
@@ -67,6 +71,8 @@ public class ExpandedSettings
     [PluginExitPoint]
     public static void PluginExitPoint()
     {
+        if (Interlocked.Exchange(ref _isUnloaded, 1) == 1) return;
+
         try
         {
             UnloadPlugin();
