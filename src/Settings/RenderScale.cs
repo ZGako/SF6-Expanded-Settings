@@ -3,6 +3,7 @@ using SF6_Plugin_Core.UI.Localization;
 using SF6_Plugin_Core.UI.OptionsSettings.Core;
 using SF6_Plugin_Core.UI.OptionsSettings.CustomOptions;
 using SF6_Plugin_Core.UI.OptionsSettings.Requests;
+using SF6_Plugin_Core.Services;
 
 namespace SF6_EXS.Settings;
 
@@ -128,6 +129,11 @@ public static class RenderScale
         imageQualityRateNode.AddHook(new OnValueTypeEventHookRequest((_, value, _) =>
         {
             via.render.Renderer.RenderConfig.ImageQualityRate = value / 100.0f;
+            via.render.Renderer.ImageQualityRate = value / 100.0f;
+            if (GameSingletonManager.BattleTimeLineManager != null)
+            {
+                GameSingletonManager.BattleTimeLineManager._DefaultImageQuality = value / 100.0f;
+            }
         }));
 
         var appendReq = new OptionsAppendElementsRequest([(0, imageQualityRateNode)]);
