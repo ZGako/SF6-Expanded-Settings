@@ -1,5 +1,7 @@
--- 120fps sub-frame visual interpolation & timing fixes for SF6 (offline / Training Mode)
-local auto_unlock_120 = true
+-- High-FPS sub-frame visual interpolation & timing fixes for SF6 (offline / Training Mode)
+local auto_unlock_fps = true
+local target_fps = 120
+local applied_fps = 120
 local fr_settings_patched = false
 local TARGET_MACHINE_PC = 1 -- via.Application.RuntimeTargetType.TargetMachine_PC
 local SCN_BATTLE_MAIN = 14  -- app.constant.scn.Index.eBattleMain
@@ -21,9 +23,10 @@ local fix_player_vfx = true
 local fix_vfx_mgr = false
 local fix_input_triggers = true
 local auto_60_on_training_speed = true
-local fix_havok_fps_120 = true
+local fix_havok_fps = true
 local fix_cloth_wave_hold = true
-local fix_workrate_shader_half = true
+local fix_workrate_shader_smooth = true
+local fix_workrate_env_ui = true
 local log_pause_debug = false
 
 local log_enabled = false
@@ -63,7 +66,7 @@ local prev_tm_down = {}
 local curr_tm_down = {}
 
 -- ClothWave & WorkRateSystem shader timer state
-local cloth_wave_cache = {} -- [pb_addr] = { entries = { { mesh, mi, vi, last_nz, zero_streak } } }
+local cloth_wave_cache = {} -- [pb_addr] = { entries = { { mesh, mi, vi, last_nz, zero_ticks, last_zero_tick } } }
 local cloth_wave_fixes = 0
 local cloth_wave_last_val = -1.0
 
@@ -73,10 +76,14 @@ local wr_global_calls = 0
 local wr_injected_0tick = 0
 local wr_seen_user_this_rf = {}
 local wr_seen_global_this_rf = false
-local wr_last_half_delta = {}
-local wr_last_delta_tick = {}
-local wr_last_global_half = nil
-local wr_last_global_tick = -1
+local wr_user_full = {}
+local wr_user_rem = {}
+local wr_user_tick = {}
+local wr_global_full = 0.0
+local wr_global_rem = 0.0
+local wr_global_tick = -1
+local wr_last_dg = 0.0
+local wr_last_dui = 0.0
 
 -- Training Mode GameSpeed auto-60fps state (SPEED_100 = 5 in app.training.GameSpeed)
 local TRAINING_SPEED_100 = 5
@@ -85,7 +92,7 @@ local tr_speed_enabled = false
 local tr_game_speed = TRAINING_SPEED_100
 
 local function is_mod_active()
-    return not training_speed_60_mode
+    return (not training_speed_60_mode) and (applied_fps > 60)
 end
 
 local chronos_cache = {
@@ -210,10 +217,12 @@ local function reset_all_state(reason)
     cloth_wave_cache = {}
     wr_seen_user_this_rf = {}
     wr_seen_global_this_rf = false
-    wr_last_half_delta = {}
-    wr_last_delta_tick = {}
-    wr_last_global_half = nil
-    wr_last_global_tick = -1
+    wr_user_full = {}
+    wr_user_rem = {}
+    wr_user_tick = {}
+    wr_global_full = 0.0
+    wr_global_rem = 0.0
+    wr_global_tick = -1
     vis_tick = -1
     last_sound_tick = -1
     log.info("[120fps] Reset state: " .. tostring(reason))
@@ -380,7 +389,7 @@ local function set_havok_fps(fps)
     return after == fps
 end
 
-local function patch_flow_manager_fps(target_fps)
+local function patch_flow_manager_fps(override_fps, skip_apply)
     local fm = sdk.get_managed_singleton("app.bFlowManager")
     if not fm then return false end
 
@@ -390,7 +399,8 @@ local function patch_flow_manager_fps(target_fps)
     local count = settings:call("get_Count") or 0
     if count <= 0 then return false end
 
-    local fps = target_fps or (training_speed_60_mode and 60.0 or 120.0)
+    local want_fps = override_fps or (training_speed_60_mode and 60 or target_fps)
+    local fps = want_fps * 1.0
     local patched_any = false
     for i = 0, count - 1 do
         local item = settings:call("get_Item", i)
@@ -411,15 +421,16 @@ local function patch_flow_manager_fps(target_fps)
 
     if patched_any then
         fr_settings_patched = true
-        if fm:call("get_MainFlowID") == SCN_BATTLE_MAIN then
+        applied_fps = math.floor(fps + 0.5)
+        if not skip_apply and fm:call("get_MainFlowID") == SCN_BATTLE_MAIN then
             fm:call("applyFrameRate")
-            if training_speed_60_mode then
+            if not is_mod_active() then
                 set_app_fixed_framerate(true)
                 set_havok_fps(60)
             else
                 set_app_fixed_framerate(false)
-                if fix_havok_fps_120 then
-                    set_havok_fps(120)
+                if fix_havok_fps then
+                    set_havok_fps(applied_fps)
                 end
             end
         end
@@ -433,15 +444,16 @@ local function set_training_speed_60_mode(want_60, reason)
     training_speed_60_mode = want_60
     log.info(string.format(
         "[120fps] Training GameSpeed mode -> %s (%s | active=%s speed=%s)",
-        want_60 and "60fps (mod paused)" or "120fps (mod active)",
+        want_60 and "60fps (mod paused)" or (tostring(target_fps) .. "fps (mod active)"),
         tostring(reason), tostring(tr_speed_enabled), tostring(tr_game_speed)
     ))
-    reset_all_state(want_60 and "training_speed_60fps" or "training_speed_120fps")
-    if auto_unlock_120 then
-        patch_flow_manager_fps(want_60 and 60.0 or 120.0)
+    reset_all_state(want_60 and "training_speed_60fps" or "training_speed_highfps")
+    if auto_unlock_fps then
+        patch_flow_manager_fps(want_60 and 60 or target_fps)
     else
-        set_app_fixed_framerate(want_60)
-        set_havok_fps((not want_60 and fix_havok_fps_120) and 120 or 60)
+        local high = (not want_60) and (applied_fps > 60)
+        set_app_fixed_framerate(not high)
+        set_havok_fps((high and fix_havok_fps) and applied_fps or 60)
     end
 end
 
@@ -463,30 +475,33 @@ safe_hook(
     function(args)
         local scn_id = to_s32(args[3])
         thread.get_hook_storage()["scn_id"] = scn_id
-        if auto_unlock_120 and not fr_settings_patched then
-            patch_flow_manager_fps()
+        if auto_unlock_fps then
+            local want = training_speed_60_mode and 60 or target_fps
+            if not fr_settings_patched or applied_fps ~= want then
+                patch_flow_manager_fps(want, true)
+            end
         end
     end,
     function(retval)
         local scn_id = thread.get_hook_storage()["scn_id"]
         log_once("bFlowManager.FlowWork.applyFrameRate", string.format("scn_id=%s", tostring(scn_id)))
         if scn_id == SCN_BATTLE_MAIN then
-            if training_speed_60_mode then
-                log.info("[120fps] FlowWork.applyFrameRate(eBattleMain=14) -> keeping 60fps (Training GameSpeed active)")
+            if not is_mod_active() then
+                log.info("[120fps] FlowWork.applyFrameRate(eBattleMain=14) -> keeping 60fps")
                 set_app_fixed_framerate(true)
                 set_havok_fps(60)
-            elseif auto_unlock_120 then
-                log.info("[120fps] FlowWork.applyFrameRate(eBattleMain=14) -> forcing FixedFrameRate = false")
+            elseif auto_unlock_fps then
+                log.info(string.format("[120fps] FlowWork.applyFrameRate(eBattleMain=14) -> forcing FixedFrameRate = false (%dfps)", applied_fps))
                 set_app_fixed_framerate(false)
-                if fix_havok_fps_120 then
-                    set_havok_fps(120)
+                if fix_havok_fps then
+                    set_havok_fps(applied_fps)
                 end
             end
         else
             if training_speed_60_mode then
                 training_speed_60_mode = false
-                if auto_unlock_120 then
-                    patch_flow_manager_fps(120.0)
+                if auto_unlock_fps then
+                    patch_flow_manager_fps(target_fps, true)
                 end
             end
             set_havok_fps(60)
@@ -495,16 +510,16 @@ safe_hook(
     end
 )
 
-if auto_unlock_120 then
-    patch_flow_manager_fps()
-    if fix_havok_fps_120 then
-        set_havok_fps(120)
+if auto_unlock_fps then
+    patch_flow_manager_fps(target_fps)
+    if is_mod_active() and fix_havok_fps then
+        set_havok_fps(applied_fps)
     end
 end
 
 re.on_frame(function()
-    if auto_unlock_120 and not fr_settings_patched then
-        patch_flow_manager_fps()
+    if auto_unlock_fps and not fr_settings_patched then
+        patch_flow_manager_fps(target_fps)
     end
 end)
 
@@ -615,11 +630,8 @@ safe_hook(
         log_once("PlayerBehavior.update", string.format("pid=%s", tostring(pid)))
 
         if pid == 0 then
-            if is_mod_active() and fix_havok_fps_120 then
-                set_havok_fps(120)
-            elseif get_havok_fps() == 120 then
-                set_havok_fps(60)
-            end
+            local want_havok = (is_mod_active() and fix_havok_fps) and applied_fps or 60
+            set_havok_fps(want_havok)
         end
 
         vis_tick = tick_id
@@ -1078,7 +1090,24 @@ safe_hook(
     nil
 )
 
--- 7b. ClothWave 0-tick Offset_Rate hold & WorkRateSystem 120Hz smooth shader timer scaling
+-- 7b. ClothWave 0-tick Offset_Rate hold & WorkRateSystem smooth arbitrary-FPS shader timer scaling
+local function get_shader_step_ratio()
+    local dt = get_app_prop("get_ElapsedSecond")
+    if type(dt) == "number" and dt > 0.0001 and dt < 0.05 then
+        local r = dt * 60.0
+        return r < 1.0 and r or 1.0
+    end
+    return math.min(1.0, 60.0 / math.max(60, applied_fps))
+end
+
+local function clamp_budget_step(rem, want)
+    if rem > 0.0 then
+        return (want > rem) and rem or want
+    else
+        return (want < rem) and rem or want
+    end
+end
+
 safe_hook(
     "app.WorkRateSystem",
     "setUserShaderTimerDelta(app.WorkRateSystem.UserShaderTimerIndex, System.Single)",
@@ -1089,11 +1118,13 @@ safe_hook(
         if wr_in_our_call or not is_mod_active() then return end
         wr_user_calls = wr_user_calls + 1
         wr_seen_user_this_rf[idx] = true
-        if fix_workrate_shader_half and tick_id > 0 then
-            local half_d = delta * 0.5
-            wr_last_half_delta[idx] = half_d
-            wr_last_delta_tick[idx] = tick_id
-            args[4] = sdk.float_to_ptr(half_d)
+        if fix_workrate_shader_smooth and tick_id > 0 then
+            local ratio = get_shader_step_ratio()
+            local step = delta * ratio
+            wr_user_full[idx] = delta
+            wr_user_rem[idx] = delta - step
+            wr_user_tick[idx] = tick_id
+            args[4] = sdk.float_to_ptr(step)
         end
     end,
     nil
@@ -1108,11 +1139,13 @@ safe_hook(
         if wr_in_our_call or not is_mod_active() then return end
         wr_global_calls = wr_global_calls + 1
         wr_seen_global_this_rf = true
-        if fix_workrate_shader_half and tick_id > 0 then
-            local half_d = delta * 0.5
-            wr_last_global_half = half_d
-            wr_last_global_tick = tick_id
-            args[3] = sdk.float_to_ptr(half_d)
+        if fix_workrate_shader_smooth and tick_id > 0 then
+            local ratio = get_shader_step_ratio()
+            local step = delta * ratio
+            wr_global_full = delta
+            wr_global_rem = delta - step
+            wr_global_tick = tick_id
+            args[3] = sdk.float_to_ptr(step)
         end
     end,
     nil
@@ -1123,20 +1156,37 @@ safe_hook(
     "updateShaderTimer",
     function(args)
         local wr = sdk.to_managed_object(args[2])
+        local st = thread.get_hook_storage()
+        st["this"] = wr
         log_once("WorkRateSystem.updateShaderTimer")
-        if wr and fix_workrate_shader_half and is_mod_active() and tick_id > 0 then
+
+        local ratio = get_shader_step_ratio()
+        st["ratio"] = ratio
+        st["had_g_delta"] = wr_seen_global_this_rf
+        if wr then
+            st["prev_g"] = wr:get_field("_CurrentShaderTimer")
+            st["prev_ui"] = wr:get_field("_CurrentUIShaderTimer")
+        end
+
+        if wr and fix_workrate_shader_smooth and is_mod_active() and tick_id > 0 then
             wr_in_our_call = true
-            for idx, half_d in pairs(wr_last_half_delta) do
-                if not wr_seen_user_this_rf[idx] and wr_last_delta_tick[idx] == tick_id and half_d ~= 0.0 then
-                    pcall(function() wr:call("setUserShaderTimerDelta", idx, half_d) end)
-                    wr_last_delta_tick[idx] = -1
-                    wr_injected_0tick = wr_injected_0tick + 1
+            for idx, rem in pairs(wr_user_rem) do
+                if not wr_seen_user_this_rf[idx] and wr_user_tick[idx] == tick_id and math.abs(rem) > 1e-6 then
+                    local step = clamp_budget_step(rem, (wr_user_full[idx] or 0.0) * ratio)
+                    if math.abs(step) > 1e-6 then
+                        pcall(function() wr:call("setUserShaderTimerDelta", idx, step) end)
+                        wr_user_rem[idx] = rem - step
+                        wr_injected_0tick = wr_injected_0tick + 1
+                    end
                 end
             end
-            if not wr_seen_global_this_rf and wr_last_global_tick == tick_id and wr_last_global_half and wr_last_global_half ~= 0.0 then
-                pcall(function() wr:call("setShaderTimerDelta", wr_last_global_half) end)
-                wr_last_global_tick = -1
-                wr_injected_0tick = wr_injected_0tick + 1
+            if not wr_seen_global_this_rf and wr_global_tick == tick_id and math.abs(wr_global_rem) > 1e-6 then
+                local step = clamp_budget_step(wr_global_rem, wr_global_full * ratio)
+                if math.abs(step) > 1e-6 then
+                    pcall(function() wr:call("setShaderTimerDelta", step) end)
+                    wr_global_rem = wr_global_rem - step
+                    wr_injected_0tick = wr_injected_0tick + 1
+                end
             end
             wr_in_our_call = false
         end
@@ -1144,6 +1194,28 @@ safe_hook(
     function(retval)
         wr_seen_user_this_rf = {}
         wr_seen_global_this_rf = false
+        local st = thread.get_hook_storage()
+        local wr = st["this"]
+        if wr then
+            local cur_g = wr:get_field("_CurrentShaderTimer")
+            local cur_ui = wr:get_field("_CurrentUIShaderTimer")
+            local prev_g = st["prev_g"]
+            local prev_ui = st["prev_ui"]
+            local ratio = st["ratio"] or 1.0
+            local dg = (cur_g and prev_g) and (cur_g - prev_g) or 0.0
+            local dui = (cur_ui and prev_ui) and (cur_ui - prev_ui) or 0.0
+            wr_last_dg = dg
+            wr_last_dui = dui
+
+            if fix_workrate_env_ui and is_mod_active() and tick_id > 0 then
+                if not st["had_g_delta"] and dg > 0.0 and dg < 1.0 then
+                    wr:set_field("_CurrentShaderTimer", prev_g + dg * ratio)
+                end
+                if dui > 0.0 and dui < 1.0 then
+                    wr:set_field("_CurrentUIShaderTimer", prev_ui + dui * ratio)
+                end
+            end
+        end
         return retval
     end
 )
@@ -1179,7 +1251,8 @@ local function get_cloth_wave_rec(pb)
                                         mi = mi,
                                         vi = vi,
                                         last_nz = 0.0,
-                                        zero_streak = 0,
+                                        zero_ticks = 0,
+                                        last_zero_tick = -1,
                                     }
                                 end
                             end
@@ -1218,14 +1291,18 @@ safe_hook(
             if v ~= nil then
                 if v > 0.0001 then
                     e.last_nz = v
-                    e.zero_streak = 0
+                    e.zero_ticks = 0
+                    e.last_zero_tick = -1
                 else
-                    e.zero_streak = e.zero_streak + 1
-                    if fix_cloth_wave_hold and e.zero_streak < 2 and e.last_nz > 0.0001 then
+                    if e.last_zero_tick ~= tick_id then
+                        e.last_zero_tick = tick_id
+                        e.zero_ticks = e.zero_ticks + 1
+                    end
+                    if fix_cloth_wave_hold and e.zero_ticks < 2 and e.last_nz > 0.0001 then
                         e.mesh:call("setMaterialFloat", e.mi, e.vi, e.last_nz)
                         cloth_wave_fixes = cloth_wave_fixes + 1
                         v = e.last_nz
-                    elseif e.zero_streak >= 2 then
+                    elseif e.zero_ticks >= 2 then
                         e.last_nz = 0.0
                     end
                 end
@@ -1478,8 +1555,9 @@ safe_hook(
 )
 
 re.on_draw_ui(function()
-    if imgui.tree_node("120fps Interp Test") then
-        _, auto_unlock_120 = imgui.checkbox("Auto Unlock 120fps (m_fr_settings + FixedFrameRate)", auto_unlock_120)
+    if imgui.tree_node("High-FPS Interp") then
+        _, auto_unlock_fps = imgui.checkbox("Auto Unlock FPS (m_fr_settings + FixedFrameRate)", auto_unlock_fps)
+        _, target_fps = imgui.slider_int("Target FPS (applies on refresh / Apply FPS)", target_fps, 60, 360)
         _, enabled = imgui.checkbox("Enabled", enabled)
         _, interp_pos = imgui.checkbox("Fighter Position", interp_pos)
         _, interp_motion = imgui.checkbox("Fighter Motion (TreeLayer.Frame)", interp_motion)
@@ -1495,13 +1573,20 @@ re.on_draw_ui(function()
         _, fix_player_vfx = imgui.checkbox("Fix Player VFX Dedup", fix_player_vfx)
         _, fix_vfx_mgr = imgui.checkbox("Gate VfxActorEffectManager (experimental)", fix_vfx_mgr)
         _, fix_input_triggers = imgui.checkbox("Fix Dropped Menu/Shortcut Triggers", fix_input_triggers)
-        _, auto_60_on_training_speed = imgui.checkbox("Auto-Disable 120fps on Training Game Speed", auto_60_on_training_speed)
-        _, fix_havok_fps_120 = imgui.checkbox("Set Havok Cloth Fps=120", fix_havok_fps_120)
+        _, auto_60_on_training_speed = imgui.checkbox("Auto-Disable on Training Game Speed (<100%)", auto_60_on_training_speed)
+        _, fix_havok_fps = imgui.checkbox("Sync Havok Cloth Fps to Target FPS", fix_havok_fps)
         _, fix_cloth_wave_hold = imgui.checkbox("Fix ClothWave: Hold Offset_Rate on 0-tick", fix_cloth_wave_hold)
-        _, fix_workrate_shader_half = imgui.checkbox("Fix ShaderTimer 120Hz Smooth (WorkRateSystem 0.5x)", fix_workrate_shader_half)
+        _, fix_workrate_shader_smooth = imgui.checkbox("Fix ShaderTimer Smooth (WorkRateSystem dt-scaled)", fix_workrate_shader_smooth)
+        _, fix_workrate_env_ui = imgui.checkbox("Fix Env/UI Shader Timers (WorkRateSystem)", fix_workrate_env_ui)
         _, log_pause_debug = imgui.checkbox("Log Pause/Menu Input Debug", log_pause_debug)
         _, log_enabled = imgui.checkbox("Periodic Log (every 60f)", log_enabled)
 
+        if imgui.button("Apply FPS") then
+            fr_settings_patched = false
+            reset_all_state("apply_fps")
+            patch_flow_manager_fps()
+        end
+        imgui.same_line()
         if imgui.button("Log next 10 frames") then
             log_burst_remaining = 10
         end
@@ -1509,19 +1594,15 @@ re.on_draw_ui(function()
         if imgui.button("Reset Caches") then
             reset_all_state("manual")
         end
-        imgui.same_line()
-        if imgui.button("Re-patch FPS") then
-            fr_settings_patched = false
-            patch_flow_manager_fps()
-        end
 
         local app_fixed = get_app_prop("get_FixedFrameRate")
         local app_max_fps = get_app_prop("get_MaxFps")
         local app_base_fps = get_app_prop("get_BaseFps")
-        imgui.text(string.format("via.Application -> FixedFrameRate: %s | MaxFps: %s | BaseFps: %s | Havok.Fps: %s",
-            tostring(app_fixed), tostring(app_max_fps), tostring(app_base_fps), tostring(get_havok_fps())))
-        imgui.text(string.format("ClothWave -> rate=%.4f fixes=%d | ShaderTimer uCalls=%d gCalls=%d inj0=%d",
-            cloth_wave_last_val, cloth_wave_fixes, wr_user_calls, wr_global_calls, wr_injected_0tick))
+        imgui.text(string.format("FPS -> target=%d applied=%d | FixedFrameRate=%s MaxFps=%s BaseFps=%s | Havok.Fps=%s",
+            target_fps, applied_fps, tostring(app_fixed), tostring(app_max_fps), tostring(app_base_fps), tostring(get_havok_fps())))
+        imgui.text(string.format("ClothWave -> rate=%.4f fixes=%d | ShaderTimer u=%d g=%d inj0=%d dg=%.5f dui=%.5f",
+            cloth_wave_last_val, cloth_wave_fixes, wr_user_calls, wr_global_calls, wr_injected_0tick,
+            wr_last_dg, wr_last_dui))
         imgui.text(string.format("TrainSpeed -> active=%s speed=%d%% | auto60=%s",
             tostring(tr_speed_enabled), (tr_game_speed + 5) * 10, tostring(training_speed_60_mode)))
 
