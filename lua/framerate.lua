@@ -51,8 +51,8 @@ local used_updater = false
 local vis_tick = -1
 local vis_alpha = 1.0
 
-local players = {}          -- [player_id] = { last_tick, prev_pos, curr_pos, applied_pos, active_layer, active_prev_f, active_curr_f, applied_f, layers = {}, face_layers = {} }
-local cam = { last_tick = -1, history = {}, curr = nil, prev_pos = nil, curr_pos = nil, applied_pos = nil, curr_rot = nil }
+local players = {}          -- [player_id] = { last_tick, prev_pos, curr_pos, applied_pos, prev_rot, curr_rot, active_layer, active_prev_f, active_curr_f, applied_f, layers = {}, face_layers = {} }
+local cam = { last_tick = -1, history = {}, curr = nil, prev_pos = nil, curr_pos = nil, applied_pos = nil, curr_rot = nil, mot_last_tick = -1, mot_late_tick = -1, mot_layers = {}, add_mot_layers = {}, using_mot_cam = false, last_cut = false, last_wk = false, last_hc = false }
 local projectiles = {}      -- [addr] = { last_tick, prev_pos, curr_pos, prev_rot, curr_rot }
 local shots = {}            -- [addr] = { last_tick, layers = {} }
 local parts = {}            -- [addr] = { last_tick, mot_layers = { [idx] = {} } }
@@ -99,6 +99,7 @@ local chronos_cache = {
     stop = false,
     slow = false,
     slow_world = false,
+    demo_world = false,
     wkind = 0,
     wtimer = 0,
     dt = 1.0,
@@ -199,6 +200,14 @@ local function reset_cam_state()
     cam.curr_pos = nil
     cam.applied_pos = nil
     cam.curr_rot = nil
+    cam.mot_last_tick = -1
+    cam.mot_late_tick = -1
+    cam.mot_layers = {}
+    cam.add_mot_layers = {}
+    cam.using_mot_cam = false
+    cam.last_cut = false
+    cam.last_wk = false
+    cam.last_hc = false
 end
 
 local function reset_all_state(reason)
@@ -290,6 +299,7 @@ local function read_chronos()
         chronos_cache.stop = false
         chronos_cache.slow = false
         chronos_cache.slow_world = false
+        chronos_cache.demo_world = false
         chronos_cache.wkind = 0
         chronos_cache.wtimer = 0
         chronos_cache.dt = 1.0
@@ -302,6 +312,7 @@ local function read_chronos()
     chronos_cache.stop = ch:call("IsSystemStop") or false
     chronos_cache.slow = ch:call("IsSystemSlow") or false
     chronos_cache.slow_world = ch:call("IsSlowWorld") or false
+    chronos_cache.demo_world = (ch:call("IsDemoWorld") or ch:call("IsDemoLowWorld")) and true or false
     chronos_cache.wkind = ch:call("get_WorldKind") or 0
     chronos_cache.wtimer = ch:call("get_WorldTimer") or 0
     chronos_cache.dt = ch:get_field("DeltaTime") or 1.0
@@ -312,7 +323,7 @@ local function read_chronos()
 end
 
 local function is_player_frozen(ch, pid)
-    if not freeze_aware then return false end
+    if not freeze_aware or ch.demo_world then return false end
     if ch.stop then return true end
     if pid == 0 then return ch.p0d <= 0.0 end
     if pid == 1 then return ch.p1d <= 0.0 end
@@ -590,10 +601,11 @@ safe_hook(
             end
             local alpha_src = used_updater and string.format("upd %.5f/%.5f", last_rem, last_sec) or string.format("fdelta %.4f", last_rem)
             log.info(string.format(
-                "[120fps] rf=%d tick=%d alpha=%.3f (%s) | ch(stop=%s slow=%s wk=%d wt=%d p0=%.2f p1=%.2f) | %s | cam_pos=%s->%s@%s cam_rot=%s",
+                "[120fps] rf=%d tick=%d alpha=%.3f (%s) | ch(stop=%s slow=%s demo=%s wk=%d wt=%d p0=%.2f p1=%.2f) | %s | cam_pos=%s->%s@%s cam_rot=%s motCam=%s cut=%s(wk=%s hc=%s)",
                 render_frame, tick_id, alpha, alpha_src,
-                tostring(ch.stop), tostring(ch.slow), ch.wkind, ch.wtimer, ch.p0d, ch.p1d,
-                p1_info, fmt_vec3(cam.prev_pos), fmt_vec3(cam.curr_pos), fmt_vec3(cam.applied_pos), fmt_quat(cam.curr_rot)
+                tostring(ch.stop), tostring(ch.slow), tostring(ch.demo_world), ch.wkind, ch.wtimer, ch.p0d, ch.p1d,
+                p1_info, fmt_vec3(cam.prev_pos), fmt_vec3(cam.curr_pos), fmt_vec3(cam.applied_pos), fmt_quat(cam.curr_rot),
+                tostring(cam.using_mot_cam), tostring(cam.last_cut), tostring(cam.last_wk), tostring(cam.last_hc)
             ))
             if log_burst_remaining > 0 then
                 log_burst_remaining = log_burst_remaining - 1
@@ -616,8 +628,12 @@ safe_hook(
         local pid = pb:get_field("_PlayerID")
         local st = players[pid]
         if st then
+            local tf = pb:call("get_GameObject"):call("get_Transform")
             if st.curr_pos then
-                pb:call("get_GameObject"):call("get_Transform"):call("set_Position", st.curr_pos)
+                tf:call("set_Position", st.curr_pos)
+            end
+            if st.curr_rot then
+                tf:call("set_Rotation", st.curr_rot)
             end
             restore_motion(pb:get_field("mpMot"), st.layers)
             restore_motion(pb:get_field("mpFace"), st.face_layers)
@@ -651,8 +667,11 @@ safe_hook(
         if st.last_tick ~= tick_id then
             st.last_tick = tick_id
             local pos = copy_vec3(tf:call("get_Position"))
+            local rot = copy_quat(tf:call("get_Rotation"))
             st.prev_pos = st.curr_pos or pos
             st.curr_pos = pos
+            st.prev_rot = st.curr_rot or rot
+            st.curr_rot = rot
 
             snapshot_motion(mot, st.layers)
             snapshot_motion(face, st.face_layers)
@@ -667,12 +686,15 @@ safe_hook(
             return retval
         end
 
-        -- Apply sub-frame position lerp (skip on big teleports/resets or freeze)
+        -- Apply sub-frame position & rotation lerp (skip on big teleports/resets, flips, or freeze)
         local applied_pos = st.curr_pos
-        if interp_pos and not frozen and st.prev_pos and st.curr_pos then
-            if (st.curr_pos - st.prev_pos):length() < 2.0 then
+        if interp_pos and not frozen then
+            if st.prev_pos and st.curr_pos and (st.curr_pos - st.prev_pos):length() < 2.0 then
                 applied_pos = st.prev_pos:lerp(st.curr_pos, alpha)
                 tf:call("set_Position", applied_pos)
+            end
+            if st.prev_rot and st.curr_rot and math.abs(quat_dot(st.prev_rot, st.curr_rot)) > 0.90 then
+                tf:call("set_Rotation", nlerp_quat(st.prev_rot, st.curr_rot, alpha))
             end
         end
         st.applied_pos = applied_pos
@@ -714,31 +736,64 @@ safe_hook(
     nil
 )
 
--- 4. Battle camera interpolation (with phase sync + cut detection)
+-- 4. Battle camera interpolation (with phase sync + cut detection + SA3 MotionCamera)
 safe_hook(
     "app.CameraBehavior",
     "update",
     function(args)
         local cb = sdk.to_managed_object(args[2])
-        if cb and cam.curr then
-            local cam_obj = cb:get_field("CameraObject")
-            local cam_comp = cb:get_field("CameraComp")
-            if cam_obj and cam_comp then
-                local tf = cam_obj:call("get_Transform")
-                tf:call("set_Position", cam.curr.pos)
-                tf:call("set_Rotation", cam.curr.rot)
-                cam_comp:call("set_FOV", cam.curr.fov)
+        thread.get_hook_storage()["this"] = cb
+        if cb then
+            restore_motion(cb:get_field("MotionComp"), cam.mot_layers)
+            restore_motion(cb:get_field("AddMotion"), cam.add_mot_layers)
+            if cam.curr then
+                local cam_obj = cb:get_field("CameraObject")
+                local cam_comp = cb:get_field("CameraComp")
+                if cam_obj and cam_comp then
+                    local tf = cam_obj:call("get_Transform")
+                    tf:call("set_Position", cam.curr.pos)
+                    tf:call("set_Rotation", cam.curr.rot)
+                    cam_comp:call("set_FOV", cam.curr.fov)
+                end
             end
         end
     end,
-    nil
+    function(retval)
+        local cb = thread.get_hook_storage()["this"]
+        if not cb then return retval end
+        local mot_cam = cb:get_field("MotionComp")
+        local add_mot = cb:get_field("AddMotion")
+
+        if cam.mot_last_tick ~= tick_id then
+            cam.mot_last_tick = tick_id
+            snapshot_motion(mot_cam, cam.mot_layers)
+            snapshot_motion(add_mot, cam.add_mot_layers)
+        end
+
+        cam.using_mot_cam = false
+        if enabled and interp_camera and is_mod_active() then
+            local ch = read_chronos()
+            local frozen = freeze_aware and ch.stop and not ch.demo_world
+            local t = (sync_cam_phase and vis_tick >= 0 and vis_tick == tick_id) and vis_alpha or alpha
+            local al = apply_motion(mot_cam, cam.mot_layers, t, frozen)
+            local al2 = apply_motion(add_mot, cam.add_mot_layers, t, frozen)
+            cam.using_mot_cam = (al ~= nil) or (al2 ~= nil)
+        end
+
+        return retval
+    end
 )
 
 safe_hook(
     "app.CameraBehavior",
     "OnLateUpdate",
     function(args)
-        thread.get_hook_storage()["this"] = sdk.to_managed_object(args[2])
+        local cb = sdk.to_managed_object(args[2])
+        thread.get_hook_storage()["this"] = cb
+        if cb and not cam.using_mot_cam and cam.mot_late_tick >= 0 then
+            restore_motion(cb:get_field("MotionComp"), cam.mot_layers)
+            restore_motion(cb:get_field("AddMotion"), cam.add_mot_layers)
+        end
     end,
     function(retval)
         local cb = thread.get_hook_storage()["this"]
@@ -781,17 +836,36 @@ safe_hook(
 
         if not enabled or not interp_camera or not is_mod_active() then
             cam.applied_pos = curr_entry.pos
+            cam.last_cut = false
             return retval
+        end
+
+        local ch = read_chronos()
+        local frozen = freeze_aware and ch.stop and not ch.demo_world
+
+        if not cam.using_mot_cam then
+            local mot_cam = cb:get_field("MotionComp")
+            local add_mot = cb:get_field("AddMotion")
+            if cam.mot_late_tick ~= tick_id then
+                cam.mot_late_tick = tick_id
+                snapshot_motion(mot_cam, cam.mot_layers)
+                snapshot_motion(add_mot, cam.add_mot_layers)
+            end
+            local al = apply_motion(mot_cam, cam.mot_layers, target_alpha, frozen)
+            local al2 = apply_motion(add_mot, cam.add_mot_layers, target_alpha, frozen)
+            if al ~= nil or al2 ~= nil then
+                cam.using_mot_cam = true
+            end
         end
 
         local warp_keep = cb:get_field("WarpFlagKeep")
         local hokan_cancel = cb:get_field("HokanCancel")
-        local is_cut = warp_keep or hokan_cancel
-            or ((curr_entry.pos - prev_entry.pos):length() >= 2.5)
+        local geom_cut = ((curr_entry.pos - prev_entry.pos):length() >= 2.5)
             or (math.abs(quat_dot(prev_entry.rot, curr_entry.rot)) < 0.90)
-
-        local ch = read_chronos()
-        local frozen = freeze_aware and ch.stop
+        local is_cut = geom_cut or ((not ch.demo_world) and (warp_keep or hokan_cancel))
+        cam.last_cut = is_cut and true or false
+        cam.last_wk = warp_keep and true or false
+        cam.last_hc = hokan_cancel and true or false
 
         local applied_cam_pos = curr_entry.pos
         if not is_cut and not frozen and prev_entry ~= curr_entry then
@@ -1611,8 +1685,9 @@ re.on_draw_ui(function()
             tostring(fr_settings_patched), render_frame, tick_id, pause_check_calls, alpha, alpha_src))
         imgui.text(string.format("vis_tick: %d | vis_alpha: %.3f | Skipped audio: %d | Replayed triggers: %d",
             vis_tick, vis_alpha, skipped_sound_frames, replayed_trigger_count))
-        imgui.text(string.format("Chronos: stop=%s slow=%s sw=%s wkind=%d wtimer=%d dt=%.2f p0=%.2f p1=%.2f",
+        imgui.text(string.format("Chronos: stop=%s slow=%s sw=%s demo=%s wkind=%d wtimer=%d dt=%.2f p0=%.2f p1=%.2f",
             tostring(chronos_cache.stop), tostring(chronos_cache.slow), tostring(chronos_cache.slow_world),
+            tostring(chronos_cache.demo_world),
             chronos_cache.wkind, chronos_cache.wtimer, chronos_cache.dt, chronos_cache.p0d, chronos_cache.p1d))
         imgui.text(string.format("Tracked -> projectiles: %d | shots: %d | parts: %d",
             count_table(projectiles), count_table(shots), count_table(parts)))
@@ -1623,7 +1698,7 @@ re.on_draw_ui(function()
                 p1.active_layer, p1.active_prev_f or -1.0, p1.active_curr_f or -1.0,
                 p1.applied_f and string.format("%.2f", p1.applied_f) or "none"))
         end
-        imgui.text("Cam Pos: " .. fmt_vec3(cam.curr_pos) .. " | Applied: " .. fmt_vec3(cam.applied_pos))
+        imgui.text("Cam Pos: " .. fmt_vec3(cam.curr_pos) .. " | Applied: " .. fmt_vec3(cam.applied_pos) .. " | motCam=" .. tostring(cam.using_mot_cam))
         imgui.text("Cam Rot: " .. fmt_quat(cam.curr_rot))
         imgui.tree_pop()
     end
