@@ -418,9 +418,9 @@ local function patch_flow_manager_fps(override_fps, skip_apply)
         if item then
             local pt = item:get_field("PlatformType")
             if pt ~= nil and (pt == TARGET_MACHINE_PC or (pt % 16) == TARGET_MACHINE_PC) then
-                item:set_field("FrameRate", fps)
+                -- item:set_field("FrameRate", fps)
                 item:set_field("FrameRateFGBattle", fps)
-                item:set_field("FrameRateWTBattle", fps)
+                -- item:set_field("FrameRateWTBattle", fps)
                 patched_any = true
                 log.info(string.format(
                     "[120fps] Patched m_fr_settings[%d] (PlatformType=%s) -> %.1f",
@@ -625,19 +625,19 @@ safe_hook(
         thread.get_hook_storage()["this"] = pb
 
         -- Restore true 60Hz state before SF6's update runs
-        local pid = pb:get_field("_PlayerID")
-        local st = players[pid]
-        if st then
-            local tf = pb:call("get_GameObject"):call("get_Transform")
-            if st.curr_pos then
-                tf:call("set_Position", st.curr_pos)
-            end
-            if st.curr_rot then
-                tf:call("set_Rotation", st.curr_rot)
-            end
-            restore_motion(pb:get_field("mpMot"), st.layers)
-            restore_motion(pb:get_field("mpFace"), st.face_layers)
-        end
+        -- local pid = pb:get_field("_PlayerID")
+        -- local st = players[pid]
+        -- if st then
+        --     local tf = pb:call("get_GameObject"):call("get_Transform")
+        --     if st.curr_pos then
+        --         tf:call("set_Position", st.curr_pos)
+        --     end
+        --     if st.curr_rot then
+        --         tf:call("set_Rotation", st.curr_rot)
+        --     end
+        --     restore_motion(pb:get_field("mpMot"), st.layers)
+        --     restore_motion(pb:get_field("mpFace"), st.face_layers)
+        -- end
     end,
     function(retval)
         local pb = thread.get_hook_storage()["this"]
@@ -661,7 +661,7 @@ safe_hook(
 
         local tf = pb:call("get_GameObject"):call("get_Transform")
         local mot = pb:get_field("mpMot")
-        local face = pb:get_field("mpFace")
+        -- local face = pb:get_field("mpFace")
 
         -- Snapshot newly-computed 60Hz state on tick frames
         if st.last_tick ~= tick_id then
@@ -674,7 +674,7 @@ safe_hook(
             st.curr_rot = rot
 
             snapshot_motion(mot, st.layers)
-            snapshot_motion(face, st.face_layers)
+            -- snapshot_motion(face, st.face_layers)
         end
 
         local ch = read_chronos()
@@ -710,9 +710,9 @@ safe_hook(
                 st.applied_f = af
             end
         end
-        if interp_face and face then
-            apply_motion(face, st.face_layers, alpha, frozen)
-        end
+        -- if interp_face and face then
+        --     apply_motion(face, st.face_layers, alpha, frozen)
+        -- end
 
         return retval
     end
@@ -737,52 +737,52 @@ safe_hook(
 )
 
 -- 4. Battle camera interpolation (with phase sync + cut detection + SA3 MotionCamera)
-safe_hook(
-    "app.CameraBehavior",
-    "update",
-    function(args)
-        local cb = sdk.to_managed_object(args[2])
-        thread.get_hook_storage()["this"] = cb
-        if cb then
-            restore_motion(cb:get_field("MotionComp"), cam.mot_layers)
-            restore_motion(cb:get_field("AddMotion"), cam.add_mot_layers)
-            if cam.curr then
-                local cam_obj = cb:get_field("CameraObject")
-                local cam_comp = cb:get_field("CameraComp")
-                if cam_obj and cam_comp then
-                    local tf = cam_obj:call("get_Transform")
-                    tf:call("set_Position", cam.curr.pos)
-                    tf:call("set_Rotation", cam.curr.rot)
-                    cam_comp:call("set_FOV", cam.curr.fov)
-                end
-            end
-        end
-    end,
-    function(retval)
-        local cb = thread.get_hook_storage()["this"]
-        if not cb then return retval end
-        local mot_cam = cb:get_field("MotionComp")
-        local add_mot = cb:get_field("AddMotion")
+-- safe_hook(
+--     "app.CameraBehavior",
+--     "update",
+--     function(args)
+--         local cb = sdk.to_managed_object(args[2])
+--         thread.get_hook_storage()["this"] = cb
+--         if cb then
+--             restore_motion(cb:get_field("MotionComp"), cam.mot_layers)
+--             restore_motion(cb:get_field("AddMotion"), cam.add_mot_layers)
+--             if cam.curr then
+--                 local cam_obj = cb:get_field("CameraObject")
+--                 local cam_comp = cb:get_field("CameraComp")
+--                 if cam_obj and cam_comp then
+--                     local tf = cam_obj:call("get_Transform")
+--                     tf:call("set_Position", cam.curr.pos)
+--                     tf:call("set_Rotation", cam.curr.rot)
+--                     cam_comp:call("set_FOV", cam.curr.fov)
+--                 end
+--             end
+--         end
+--     end,
+--     function(retval)
+--         local cb = thread.get_hook_storage()["this"]
+--         if not cb then return retval end
+--         local mot_cam = cb:get_field("MotionComp")
+--         local add_mot = cb:get_field("AddMotion")
 
-        if cam.mot_last_tick ~= tick_id then
-            cam.mot_last_tick = tick_id
-            snapshot_motion(mot_cam, cam.mot_layers)
-            snapshot_motion(add_mot, cam.add_mot_layers)
-        end
+--         if cam.mot_last_tick ~= tick_id then
+--             cam.mot_last_tick = tick_id
+--             snapshot_motion(mot_cam, cam.mot_layers)
+--             snapshot_motion(add_mot, cam.add_mot_layers)
+--         end
 
-        cam.using_mot_cam = false
-        if enabled and interp_camera and is_mod_active() then
-            local ch = read_chronos()
-            local frozen = freeze_aware and ch.stop and not ch.demo_world
-            local t = (sync_cam_phase and vis_tick >= 0 and vis_tick == tick_id) and vis_alpha or alpha
-            local al = apply_motion(mot_cam, cam.mot_layers, t, frozen)
-            local al2 = apply_motion(add_mot, cam.add_mot_layers, t, frozen)
-            cam.using_mot_cam = (al ~= nil) or (al2 ~= nil)
-        end
+--         cam.using_mot_cam = false
+--         if enabled and interp_camera and is_mod_active() then
+--             local ch = read_chronos()
+--             local frozen = freeze_aware and ch.stop and not ch.demo_world
+--             local t = (sync_cam_phase and vis_tick >= 0 and vis_tick == tick_id) and vis_alpha or alpha
+--             local al = apply_motion(mot_cam, cam.mot_layers, t, frozen)
+--             local al2 = apply_motion(add_mot, cam.add_mot_layers, t, frozen)
+--             cam.using_mot_cam = (al ~= nil) or (al2 ~= nil)
+--         end
 
-        return retval
-    end
-)
+--         return retval
+--     end
+-- )
 
 safe_hook(
     "app.CameraBehavior",
@@ -790,10 +790,10 @@ safe_hook(
     function(args)
         local cb = sdk.to_managed_object(args[2])
         thread.get_hook_storage()["this"] = cb
-        if cb and not cam.using_mot_cam and cam.mot_late_tick >= 0 then
-            restore_motion(cb:get_field("MotionComp"), cam.mot_layers)
-            restore_motion(cb:get_field("AddMotion"), cam.add_mot_layers)
-        end
+        -- if cb and not cam.using_mot_cam and cam.mot_late_tick >= 0 then
+        --     restore_motion(cb:get_field("MotionComp"), cam.mot_layers)
+        --     restore_motion(cb:get_field("AddMotion"), cam.add_mot_layers)
+        -- end
     end,
     function(retval)
         local cb = thread.get_hook_storage()["this"]
@@ -843,29 +843,29 @@ safe_hook(
         local ch = read_chronos()
         local frozen = freeze_aware and ch.stop and not ch.demo_world
 
-        if not cam.using_mot_cam then
-            local mot_cam = cb:get_field("MotionComp")
-            local add_mot = cb:get_field("AddMotion")
-            if cam.mot_late_tick ~= tick_id then
-                cam.mot_late_tick = tick_id
-                snapshot_motion(mot_cam, cam.mot_layers)
-                snapshot_motion(add_mot, cam.add_mot_layers)
-            end
-            local al = apply_motion(mot_cam, cam.mot_layers, target_alpha, frozen)
-            local al2 = apply_motion(add_mot, cam.add_mot_layers, target_alpha, frozen)
-            if al ~= nil or al2 ~= nil then
-                cam.using_mot_cam = true
-            end
-        end
+        -- if not cam.using_mot_cam then
+        --     local mot_cam = cb:get_field("MotionComp")
+        --     local add_mot = cb:get_field("AddMotion")
+        --     if cam.mot_late_tick ~= tick_id then
+        --         cam.mot_late_tick = tick_id
+        --         snapshot_motion(mot_cam, cam.mot_layers)
+        --         snapshot_motion(add_mot, cam.add_mot_layers)
+        --     end
+        --     local al = apply_motion(mot_cam, cam.mot_layers, target_alpha, frozen)
+        --     local al2 = apply_motion(add_mot, cam.add_mot_layers, target_alpha, frozen)
+        --     if al ~= nil or al2 ~= nil then
+        --         cam.using_mot_cam = true
+        --     end
+        -- end
 
-        local warp_keep = cb:get_field("WarpFlagKeep")
-        local hokan_cancel = cb:get_field("HokanCancel")
-        local geom_cut = ((curr_entry.pos - prev_entry.pos):length() >= 2.5)
-            or (math.abs(quat_dot(prev_entry.rot, curr_entry.rot)) < 0.90)
-        local is_cut = geom_cut or ((not ch.demo_world) and (warp_keep or hokan_cancel))
-        cam.last_cut = is_cut and true or false
-        cam.last_wk = warp_keep and true or false
-        cam.last_hc = hokan_cancel and true or false
+        -- local warp_keep = cb:get_field("WarpFlagKeep")
+        -- local hokan_cancel = cb:get_field("HokanCancel")
+        -- local geom_cut = ((curr_entry.pos - prev_entry.pos):length() >= 2.5)
+        --     or (math.abs(quat_dot(prev_entry.rot, curr_entry.rot)) < 0.90)
+        -- local is_cut = geom_cut or ((not ch.demo_world) and (warp_keep or hokan_cancel))
+        -- cam.last_cut = is_cut and true or false
+        -- cam.last_wk = warp_keep and true or false
+        -- cam.last_hc = hokan_cancel and true or false
 
         local applied_cam_pos = curr_entry.pos
         if not is_cut and not frozen and prev_entry ~= curr_entry then
@@ -911,13 +911,13 @@ safe_hook(
     function(args)
         local pb = sdk.to_managed_object(args[2])
         thread.get_hook_storage()["this"] = pb
-        if not pb then return end
-        local st = projectiles[pb:get_address()]
-        if st and st.curr_pos and pb:get_field("m_Is_Active") then
-            local tf = pb:call("get_GameObject"):call("get_Transform")
-            tf:call("set_Position", st.curr_pos)
-            tf:call("set_Rotation", st.curr_rot)
-        end
+        -- if not pb then return end
+        -- local st = projectiles[pb:get_address()]
+        -- if st and st.curr_pos and pb:get_field("m_Is_Active") then
+        --     local tf = pb:call("get_GameObject"):call("get_Transform")
+        --     tf:call("set_Position", st.curr_pos)
+        --     tf:call("set_Rotation", st.curr_rot)
+        -- end
     end,
     function(retval)
         local pb = thread.get_hook_storage()["this"]
@@ -959,8 +959,8 @@ safe_hook(
     end
 )
 
-safe_hook("app.ProjectileBehavior", "Activate(System.Boolean)", clear_proj_entry, nil)
-safe_hook("app.ProjectileBehavior", "Deactivate(System.Boolean, System.Boolean)", clear_proj_entry, nil)
+-- safe_hook("app.ProjectileBehavior", "Activate(System.Boolean)", clear_proj_entry, nil)
+-- safe_hook("app.ProjectileBehavior", "Deactivate(System.Boolean, System.Boolean)", clear_proj_entry, nil)
 safe_hook("app.ProjectileBehavior", "onDestroy", clear_proj_entry, nil)
 
 local function clear_shot_entry(args)
@@ -976,11 +976,11 @@ safe_hook(
     function(args)
         local sb = sdk.to_managed_object(args[2])
         thread.get_hook_storage()["this"] = sb
-        if not sb then return end
-        local st = shots[sb:get_address()]
-        if st then
-            restore_motion(sb:get_field("mpMot"), st.layers)
-        end
+        -- if not sb then return end
+        -- local st = shots[sb:get_address()]
+        -- if st then
+        --     restore_motion(sb:get_field("mpMot"), st.layers)
+        -- end
     end,
     function(retval)
         local sb = thread.get_hook_storage()["this"]
@@ -1009,8 +1009,8 @@ safe_hook(
     end
 )
 
-safe_hook("app.ShotBehavior", "Activate(System.Int32, System.Boolean, System.UInt32)", clear_shot_entry, nil)
-safe_hook("app.ShotBehavior", "Deactivate", clear_shot_entry, nil)
+-- safe_hook("app.ShotBehavior", "Activate(System.Int32, System.Boolean, System.UInt32)", clear_shot_entry, nil)
+-- safe_hook("app.ShotBehavior", "Deactivate", clear_shot_entry, nil)
 safe_hook("app.ShotBehavior", "onDestroy", clear_shot_entry, nil)
 
 -- 6. Character parts / weapons motion interpolation
@@ -1021,18 +1021,18 @@ safe_hook(
         local pb = sdk.to_managed_object(args[2])
         thread.get_hook_storage()["this"] = pb
         if not pb then return end
-        local st = parts[pb:get_address()]
-        if not st then return end
-        local infos = pb:get_field("mpMotCompInfos")
-        if not infos then return end
-        local count = infos:call("get_Count") or 0
-        for idx = 0, count - 1 do
-            local info = infos:call("get_Item", idx)
-            local mot = info and info:get_field("pMotComp")
-            if mot and st.mot_layers[idx] then
-                restore_motion(mot, st.mot_layers[idx])
-            end
-        end
+        -- local st = parts[pb:get_address()]
+        -- if not st then return end
+        -- local infos = pb:get_field("mpMotCompInfos")
+        -- if not infos then return end
+        -- local count = infos:call("get_Count") or 0
+        -- for idx = 0, count - 1 do
+        --     local info = infos:call("get_Item", idx)
+        --     local mot = info and info:get_field("pMotComp")
+        --     if mot and st.mot_layers[idx] then
+        --         restore_motion(mot, st.mot_layers[idx])
+        --     end
+        -- end
     end,
     function(retval)
         local pb = thread.get_hook_storage()["this"]

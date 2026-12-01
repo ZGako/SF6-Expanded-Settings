@@ -17,12 +17,14 @@ namespace SF6_EXS;
 
 public class ExpandedSettings
 {
+    public static readonly string DirectoryPath = Path.Combine("reframework", "data", "SF6_ExpandedSettings");
     private static int _isUnloaded;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void InitializePlugin()
     {
         API.LogInfo("Loading ExtendedSettings C# plugin...");
+        ModConfig.Load();
         CoreLifecycle.OnCoreUnloading += PluginExitPoint;
 
         GameSingletonManager.RegisterOptionManager(InitializeExtraSettings, UnloadExtraSettings);
@@ -32,12 +34,14 @@ public class ExpandedSettings
     {
         AntiAliasing.Init();
         RenderScale.Init();
+        BattleFramerate.Init();
     }
 
     private static void UnloadExtraSettings()
     {
         AntiAliasing.Unload();
         RenderScale.Unload();
+        BattleFramerate.Unload();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -49,6 +53,7 @@ public class ExpandedSettings
         API.LogInfo("Unloading ExtendedSettings C# plugin...");
 
         UnloadExtraSettings();
+        ModConfig.Clear();
     }
 
     /// Default plugin entry and exit points
