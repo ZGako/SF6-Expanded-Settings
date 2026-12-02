@@ -17,10 +17,12 @@ internal static class CameraInterpolator
     private static readonly object _camLock = new();
     private static readonly CamSnapshot[] _history = new CamSnapshot[8];
     private static readonly NativeTransformScratch _scratch = new();
+    private static readonly NativeTransformScratch _jointScratch = new();
 
     private static ulong _cachedCamAddr;
     private static app.CameraBehavior? _cachedBehavior;
     private static via.Transform? _cachedTransform;
+    private static via.Joint? _cachedCamJoint;
     private static via.Camera? _cachedCameraComp;
     private static int _lastSnapTick = -1;
     private static ulong _lastUpdateBattleAddr;
@@ -75,10 +77,13 @@ internal static class CameraInterpolator
                     _cachedBehavior = MemoryHelpers.GetAddressAs<app.CameraBehavior>(addr);
                     _cachedCamAddr = addr;
                     _cachedTransform = _cachedBehavior.CameraObject?.Transform;
+                    _cachedCamJoint = ResolveCamJoint(_cachedTransform);
                     _cachedCameraComp = _cachedBehavior.CameraComp;
                 }
 
                 _cachedTransform ??= _cachedBehavior.CameraObject?.Transform;
+                if (_cachedCamJoint == null || !_cachedCamJoint.Valid)
+                    _cachedCamJoint = ResolveCamJoint(_cachedTransform);
                 _cachedCameraComp ??= _cachedBehavior.CameraComp;
                 if (_cachedTransform == null || _cachedCameraComp == null) return;
 
@@ -88,12 +93,16 @@ internal static class CameraInterpolator
                 if (_lastSnapTick != tickId)
                 {
                     _lastSnapTick = tickId;
+                    var hasJoint = _cachedCamJoint != null && _cachedCamJoint.Valid;
                     var snap = new CamSnapshot
                     {
                         Tick = tickId,
                         Pos = HighFpsMath.ReadVec3(_cachedTransform.Position),
                         Rot = HighFpsMath.ReadQuat(_cachedTransform.Rotation),
-                        Fov = _cachedCameraComp.FOV
+                        Fov = _cachedCameraComp.FOV,
+                        HasJoint = hasJoint,
+                        JointLocalPos = hasJoint ? HighFpsMath.ReadVec3(_cachedCamJoint!.LocalPosition) : Vector3.Zero,
+                        JointLocalRot = hasJoint ? HighFpsMath.ReadQuat(_cachedCamJoint!.LocalRotation) : Quaternion.Identity
                     };
                     _history[tickId & HistoryMask] = snap;
                     _latest = snap;
@@ -114,7 +123,12 @@ internal static class CameraInterpolator
 
                 var distSq = Vector3.DistanceSquared(prev.Pos, curr.Pos);
                 var absDot = HighFpsMath.AbsDot(prev.Rot, curr.Rot);
-                var isCut = distSq >= CutPosDistSq || absDot < CutRotAbsDot;
+                var isRootCut = distSq >= CutPosDistSq || absDot < CutRotAbsDot;
+                var isJointCut = prev.HasJoint != curr.HasJoint ||
+                                 (curr.HasJoint &&
+                                  (Vector3.DistanceSquared(prev.JointLocalPos, curr.JointLocalPos) >= CutPosDistSq ||
+                                   HighFpsMath.AbsDot(prev.JointLocalRot, curr.JointLocalRot) < CutRotAbsDot));
+                var isCut = isRootCut || isJointCut;
 
                 if (!isCut && !BattleClock.IsCameraFrozen && prev.Tick != curr.Tick)
                 {
@@ -122,12 +136,25 @@ internal static class CameraInterpolator
                     _cachedTransform.Rotation =
                         _scratch.WriteQuat(HighFpsMath.Nlerp(prev.Rot, curr.Rot, targetAlpha));
                     _cachedCameraComp.FOV = prev.Fov + (curr.Fov - prev.Fov) * targetAlpha;
+                    if (curr.HasJoint && prev.HasJoint && _cachedCamJoint != null && _cachedCamJoint.Valid)
+                    {
+                        _cachedCamJoint.LocalPosition =
+                            _jointScratch.WriteVec3(Vector3.Lerp(prev.JointLocalPos, curr.JointLocalPos, targetAlpha));
+                        _cachedCamJoint.LocalRotation =
+                            _jointScratch.WriteQuat(HighFpsMath.Nlerp(prev.JointLocalRot, curr.JointLocalRot,
+                                targetAlpha));
+                    }
                 }
                 else
                 {
                     _cachedTransform.Position = _scratch.WriteVec3(curr.Pos);
                     _cachedTransform.Rotation = _scratch.WriteQuat(curr.Rot);
                     _cachedCameraComp.FOV = curr.Fov;
+                    if (curr.HasJoint && _cachedCamJoint != null && _cachedCamJoint.Valid)
+                    {
+                        _cachedCamJoint.LocalPosition = _jointScratch.WriteVec3(curr.JointLocalPos);
+                        _cachedCamJoint.LocalRotation = _jointScratch.WriteQuat(curr.JointLocalRot);
+                    }
                 }
             }
         }
@@ -151,8 +178,10 @@ internal static class CameraInterpolator
             _cachedCamAddr = 0;
             _cachedBehavior = null;
             _cachedTransform = null;
+            _cachedCamJoint = null;
             _cachedCameraComp = null;
             _scratch.Clear();
+            _jointScratch.Clear();
             ClearHistoryLocked();
         }
 
@@ -170,11 +199,20 @@ internal static class CameraInterpolator
             _history[i].Tick = -1;
     }
 
+    private static via.Joint? ResolveCamJoint(via.Transform? tf)
+    {
+        var joints = tf?.Joints;
+        return joints is { Length: > 0 } ? joints[0] : null;
+    }
+
     private struct CamSnapshot
     {
         public int Tick;
         public Vector3 Pos;
         public Quaternion Rot;
         public float Fov;
+        public bool HasJoint;
+        public Vector3 JointLocalPos;
+        public Quaternion JointLocalRot;
     }
 }

@@ -65,6 +65,16 @@ internal static class ZeroTickGate
         return PreHookResult.Continue;
     }
 
+    // Prevent SF6 from disabling UIBattleAnnounceHud updates on 0-tick render subframes (fixes Round/Fight/KO running slow).
+    [MethodHook(typeof(app.UIBattleAnnounceHud), "SetUpdateSelf(System.Boolean)", MethodHookType.Pre)]
+    public static PreHookResult OnAnnounceSetUpdateSelfPre(Span<ulong> args)
+    {
+        if (!BattleFramerate.IsHighFpsHooksEnabled || args.Length < 3) return PreHookResult.Continue;
+        if ((args[2] & 0xFF) == 0 && BattleClock.FramesSinceLastTick <= 8)
+            args[2] = 1;
+        return PreHookResult.Continue;
+    }
+
     internal static void RemovePlayer(ulong addr)
     {
         _playerVfxGate.Remove(addr);

@@ -11,7 +11,7 @@ namespace SF6_EXS.Settings;
 /// <summary>
 ///     Applies the configured Fighting Ground battle target frame rate and coordinates the >60 FPS
 ///     decoupled-rendering fixes (fixed-step timing/interpolation, Havok cloth rate, and battle resets).
-/// </summary>
+/// </summary> 
 public static class BattleFramerate
 {
     private const int DefaultFramerateIndex = 1; // 60 FPS
@@ -23,6 +23,9 @@ public static class BattleFramerate
     private static bool _isInitialized;
     private static bool _isHighFpsHooksEnabled;
     private static bool _forceVanilla60;
+    private static bool _isInBattleMain;
+    private static bool _isBattleFpsApplied;
+    private static bool _materialsReady;
 
     [ThreadStatic] private static bool _isApplyingBattleMain;
     [ThreadStatic] private static bool _shouldDisableFixedFrameRate;
@@ -163,7 +166,10 @@ public static class BattleFramerate
 
             ModConfig.Instance.BattleFramerate = FramerateOptions[value];
             ModConfig.Save();
-            UpdateBFlowFrameRateSettings(GetEffectiveTargetFps());
+
+            // Keep FrameRateFGBattle at 60 during load; once materials are ready, apply immediately in battle.
+            if (_isInBattleMain && _materialsReady)
+                ApplyEffectiveBattleFrameRate();
         }));
 
         var appendReq = new OptionsAppendElementsRequest([(4, framerateNode)]);
@@ -191,18 +197,25 @@ public static class BattleFramerate
         {
             var curIdx = (app.constant.scn.Index)(int)args[2];
             var isBattleMain = curIdx == app.constant.scn.Index.eBattleMain;
-            if (!isBattleMain && _forceVanilla60)
+            _isInBattleMain = isBattleMain;
+
+            if (!isBattleMain)
             {
-                _forceVanilla60 = false;
-                UpdateBFlowFrameRateSettings(ModConfig.Instance?.BattleFramerate ?? 60);
+                _isBattleFpsApplied = false;
+                _materialsReady = false;
+                if (_forceVanilla60) _forceVanilla60 = false;
+                UpdateBFlowFrameRateSettings(60);
+                SetHighFpsHooksEnabled(false);
             }
-
-            var targetFps = GetEffectiveTargetFps();
-
-            _isApplyingBattleMain = isBattleMain;
-            _shouldDisableFixedFrameRate = isBattleMain && targetFps != 60;
-
-            if (!isBattleMain) SetHighFpsHooksEnabled(false);
+            else
+            {
+                // Keep FrameRateFGBattle at 60 (and FixedFrameRate = true) during battle/costume load
+                // until uBattleCore.isMaterialReady() confirms fighter assets have finished loading.
+                var targetFps = _isBattleFpsApplied ? GetEffectiveTargetFps() : 60;
+                UpdateBFlowFrameRateSettings(targetFps);
+                _isApplyingBattleMain = true;
+                _shouldDisableFixedFrameRate = targetFps != 60;
+            }
         }
         catch (Exception ex)
         {
@@ -232,9 +245,11 @@ public static class BattleFramerate
             // and >60 FPS unlocks decoupled rendering while bFixedUpdate keeps battle logic at 60Hz.
             if (shouldDisableFixedFrameRate)
                 via.Application.FixedFrameRate = false;
+            else if (isBattleMain && !via.Application.FixedFrameRate)
+                via.Application.FixedFrameRate = true;
 
             var maxFps = via.Application.MaxFps;
-            var isHighFps = isBattleMain && maxFps > 60f;
+            var isHighFps = isBattleMain && _isBattleFpsApplied && maxFps > 60f;
             SetHighFpsHooksEnabled(isHighFps);
             // Match Havok cloth simulation rate to MaxFps so character cloth/hair animates smoothly.
             SetHavokFps(isHighFps ? (int)MathF.Round(maxFps) : 60);
@@ -250,13 +265,24 @@ public static class BattleFramerate
         MethodHookType.Post)]
     public static void OnResetFrameRatePost(ref ulong retval)
     {
+        _isInBattleMain = false;
+        _isBattleFpsApplied = false;
+        _materialsReady = false;
         SetHighFpsHooksEnabled(false);
+        UpdateBFlowFrameRateSettings(60);
+        SetHavokFps(60);
     }
 
     private static void OnFlowTransition(app.bFlowManager.FlowWork flowWork)
     {
         if (!_isInitialized || flowWork == null || flowWork.SceneId != app.constant.scn.Index.eBattleMain)
+        {
+            _isInBattleMain = false;
+            _isBattleFpsApplied = false;
+            _materialsReady = false;
             SetHighFpsHooksEnabled(false);
+            UpdateBFlowFrameRateSettings(60);
+        }
     }
 
     private static void SetHighFpsHooksEnabled(bool enabled)
@@ -281,6 +307,23 @@ public static class BattleFramerate
         catch (Exception ex)
         {
             API.LogError($"[BattleFramerate] Failed to set via.havok.System.Fps to {fps}: {ex}");
+        }
+    }
+
+    // Unlock non-60 battle FPS only after fighter costume meshes and materials finish loading.
+    [MethodHook(typeof(app.battle.uBattleCore), "isMaterialReady", MethodHookType.Post)]
+    public static void OnIsMaterialReadyPost(ref ulong retval)
+    {
+        if (!_isInitialized || !_isInBattleMain || _materialsReady || (retval & 0xFF) == 0) return;
+
+        try
+        {
+            _materialsReady = true;
+            ApplyEffectiveBattleFrameRate();
+        }
+        catch (Exception ex)
+        {
+            API.LogError($"[BattleFramerate] Exception in OnIsMaterialReadyPost: {ex}");
         }
     }
 
@@ -318,16 +361,29 @@ public static class BattleFramerate
         InputTriggerFix.Reset();
     }
 
+    private static void ApplyEffectiveBattleFrameRate()
+    {
+        if (!_isInitialized || !_isInBattleMain) return;
+
+        var targetFps = GetEffectiveTargetFps();
+        var wantApplied = targetFps != 60;
+        if (!wantApplied && !_isBattleFpsApplied) return;
+
+        var bFlow = GameSingletonManager.BFlowManager;
+        if (bFlow == null || bFlow.MainFlowID != app.constant.scn.Index.eBattleMain) return;
+
+        _isBattleFpsApplied = wantApplied;
+        UpdateBFlowFrameRateSettings(targetFps);
+        bFlow.applyFrameRate();
+    }
+
     internal static void SetForceVanilla60(bool force60)
     {
         if (!_isInitialized || _forceVanilla60 == force60) return;
         _forceVanilla60 = force60;
 
-        UpdateBFlowFrameRateSettings(GetEffectiveTargetFps());
-
-        var bFlow = GameSingletonManager.BFlowManager;
-        if (bFlow != null && bFlow.MainFlowID == app.constant.scn.Index.eBattleMain)
-            bFlow.applyFrameRate();
+        if (_isInBattleMain && _materialsReady)
+            ApplyEffectiveBattleFrameRate();
     }
 
     private static int GetEffectiveTargetFps()
@@ -338,8 +394,18 @@ public static class BattleFramerate
     private static void OnBFlowManagerReady()
     {
         if (!_isInitialized || ModConfig.Instance == null) return;
-        UpdateBFlowFrameRateSettings(GetEffectiveTargetFps());
-        GameSingletonManager.BFlowManager?.applyFrameRate();
+
+        var bFlow = GameSingletonManager.BFlowManager;
+        if (bFlow != null && bFlow.MainFlowID == app.constant.scn.Index.eBattleMain)
+        {
+            _isInBattleMain = true;
+            _materialsReady = true;
+            ApplyEffectiveBattleFrameRate();
+            return;
+        }
+
+        UpdateBFlowFrameRateSettings(60);
+        bFlow?.applyFrameRate();
     }
 
     private static void UpdateBFlowFrameRateSettings(float targetFps)
@@ -363,6 +429,9 @@ public static class BattleFramerate
 
         _isInitialized = false;
         _forceVanilla60 = false;
+        _isInBattleMain = false;
+        _isBattleFpsApplied = false;
+        _materialsReady = false;
         _isApplyingBattleMain = false;
         _shouldDisableFixedFrameRate = false;
         SetHighFpsHooksEnabled(false);

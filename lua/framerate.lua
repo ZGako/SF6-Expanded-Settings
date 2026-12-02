@@ -14,6 +14,8 @@ local fr_settings_patched = false
 local in_battle_main = false
 local high_fps_hooks_enabled = false
 local training_speed_60_mode = false
+local battle_fps_applied = false
+local materials_ready = false
 
 -- Feature toggles (UI)
 local enabled = true
@@ -34,8 +36,12 @@ local fix_workrate_shader_smooth = true
 
 -- 60Hz clock & Chronos cache state
 local tick_id = 0
+local frames_since_last_tick = 0
 local is_in_update_frame = false
 local alpha = 1.0
+local last_updater_rem = -1.0
+local last_frame_delta = -1.0
+local fallback_accum = 0.0
 local vis_tick = -1
 local vis_alpha = 1.0
 local chronos_tick_id = -1
@@ -52,6 +58,7 @@ local cam = {
     last_tick = -1,
     history = {},
     curr = nil,
+    joint = nil,
     update_addr = nil,
     update_tick = -1,
 }
@@ -161,6 +168,7 @@ local function reset_cam_state()
     cam.last_tick = -1
     cam.history = {}
     cam.curr = nil
+    cam.joint = nil
     cam.update_addr = nil
     cam.update_tick = -1
 end
@@ -194,8 +202,12 @@ local function reset_all_state()
     wr_global_tick = -1
 
     tick_id = 0
+    frames_since_last_tick = 0
     is_in_update_frame = false
     alpha = 1.0
+    last_updater_rem = -1.0
+    last_frame_delta = -1.0
+    fallback_accum = 0.0
     vis_tick = -1
     vis_alpha = 1.0
     chronos_tick_id = -1
@@ -391,11 +403,11 @@ local function patch_flow_manager_fps(override_fps, skip_apply)
         fr_settings_patched = true
         applied_fps = math.floor(fps + 0.5)
         if not skip_apply and fm:call("get_MainFlowID") == SCN_BATTLE_MAIN then
-            fm:call("applyFrameRate")
             in_battle_main = true
+            fm:call("applyFrameRate")
             set_app_fixed_framerate(applied_fps == 60)
             local max_fps = get_app_prop("get_MaxFps") or 60.0
-            local is_high = (max_fps > 60.0) and (not training_speed_60_mode)
+            local is_high = battle_fps_applied and (max_fps > 60.0) and (not training_speed_60_mode)
             set_high_fps_hooks_enabled(is_high)
             set_havok_fps((is_high and fix_havok_fps) and math.floor(max_fps + 0.5) or 60)
         end
@@ -403,8 +415,22 @@ local function patch_flow_manager_fps(override_fps, skip_apply)
     return patched
 end
 
--- Hook applyFrameRate so FixedFrameRate = false applies whenever target FPS != 60
--- and high-FPS interpolation / Havok sync track whether eBattleMain is actually running >60 FPS.
+local function apply_effective_battle_fps()
+    if not auto_unlock_fps or not in_battle_main then return end
+
+    local want = get_effective_target_fps()
+    local want_applied = (want ~= 60)
+    if not want_applied and not battle_fps_applied then return end
+
+    local fm = sdk.get_managed_singleton("app.bFlowManager")
+    if not fm or fm:call("get_MainFlowID") ~= SCN_BATTLE_MAIN then return end
+
+    battle_fps_applied = want_applied
+    patch_flow_manager_fps(want, false)
+end
+
+-- Keep FrameRateFGBattle = 60 and FixedFrameRate = true during battle/costume loads
+-- until uBattleCore.isMaterialReady() confirms fighter assets have finished loading.
 safe_hook(
     "app.bFlowManager.FlowWork",
     "applyFrameRate(app.constant.scn.Index)",
@@ -413,24 +439,25 @@ safe_hook(
         local is_bm = (scn_id == SCN_BATTLE_MAIN)
         local st = thread.get_hook_storage()
         st["fr_is_bm"] = is_bm
+        in_battle_main = is_bm
 
-        if not is_bm and training_speed_60_mode then
-            training_speed_60_mode = false
-            if auto_unlock_fps then
-                patch_flow_manager_fps(target_fps, true)
+        if not is_bm then
+            battle_fps_applied = false
+            materials_ready = false
+            if training_speed_60_mode then
+                training_speed_60_mode = false
             end
-        end
-
-        if auto_unlock_fps then
-            local want = get_effective_target_fps()
-            if not fr_settings_patched or applied_fps ~= want then
+            if auto_unlock_fps and (not fr_settings_patched or applied_fps ~= 60) then
+                patch_flow_manager_fps(60, true)
+            end
+            st["fr_disable_fixed"] = false
+            set_high_fps_hooks_enabled(false)
+        else
+            local want = battle_fps_applied and get_effective_target_fps() or 60
+            if auto_unlock_fps and (not fr_settings_patched or applied_fps ~= want) then
                 patch_flow_manager_fps(want, true)
             end
-        end
-
-        st["fr_disable_fixed"] = is_bm and (get_effective_target_fps() ~= 60)
-        if not is_bm then
-            set_high_fps_hooks_enabled(false)
+            st["fr_disable_fixed"] = (want ~= 60)
         end
     end,
     function(retval)
@@ -443,10 +470,12 @@ safe_hook(
 
         if disable_fixed and auto_unlock_fps then
             set_app_fixed_framerate(false)
+        elseif is_bm and auto_unlock_fps then
+            set_app_fixed_framerate(true)
         end
 
         local max_fps = get_app_prop("get_MaxFps") or 60.0
-        local is_high = is_bm and (max_fps > 60.0) and (not training_speed_60_mode)
+        local is_high = is_bm and battle_fps_applied and (max_fps > 60.0) and (not training_speed_60_mode)
         set_high_fps_hooks_enabled(is_high)
         set_havok_fps((is_high and fix_havok_fps) and math.floor(max_fps + 0.5) or 60)
         return retval
@@ -459,18 +488,50 @@ safe_hook(
     nil,
     function(retval)
         in_battle_main = false
+        battle_fps_applied = false
+        materials_ready = false
         set_high_fps_hooks_enabled(false)
+        if auto_unlock_fps then
+            patch_flow_manager_fps(60, true)
+            set_havok_fps(60)
+        end
         return retval
     end
 )
 
+-- Unlock non-60 battle FPS only after fighter costume meshes and materials finish loading.
+safe_hook(
+    "app.battle.uBattleCore",
+    "isMaterialReady",
+    nil,
+    function(retval)
+        if auto_unlock_fps and in_battle_main and not materials_ready and (sdk.to_int64(retval) % 256) ~= 0 then
+            materials_ready = true
+            apply_effective_battle_fps()
+        end
+        return retval
+    end
+)
+
+local function init_flow_manager_fps()
+    local fm = sdk.get_managed_singleton("app.bFlowManager")
+    if not fm then return end
+    if fm:call("get_MainFlowID") == SCN_BATTLE_MAIN then
+        in_battle_main = true
+        materials_ready = true
+        apply_effective_battle_fps()
+    else
+        patch_flow_manager_fps(60, true)
+    end
+end
+
 if auto_unlock_fps then
-    patch_flow_manager_fps(target_fps)
+    init_flow_manager_fps()
 end
 
 re.on_frame(function()
     if auto_unlock_fps and not fr_settings_patched then
-        patch_flow_manager_fps(target_fps)
+        init_flow_manager_fps()
     end
 end)
 
@@ -490,21 +551,46 @@ safe_hook(
         if not flow then return end
 
         local count = to_s32(args[3])
+
         is_in_update_frame = count > 0
         if count > 0 then
             tick_id = tick_id + 1
+            frames_since_last_tick = 0
+        else
+            frames_since_last_tick = frames_since_last_tick + 1
         end
 
+        local dt = get_app_prop("get_ElapsedSecond")
+        if type(dt) == "number" and dt > 0.0001 and dt < 0.05 then
+            fallback_accum = fallback_accum + dt * 60.0
+        end
+        fallback_accum = count > 0 and clamp(fallback_accum - count, 0.0, 1.0) or clamp(fallback_accum, 0.0, 1.0)
+
+        local updated = false
         if flow:get_field("IsEnableBattleInputUpdater") then
             local updater = flow:get_field("updater")
             local rem = updater and updater:get_field("RemainderTime") or 0.0
             local sec = updater and updater:get_field("FrameSec") or 0.0
-            if sec > 0.0 then
+            if sec > 0.0 and math.abs(rem - last_updater_rem) > 1e-6 then
+                last_updater_rem = rem
                 alpha = clamp(rem / sec, 0.0, 1.0)
+                fallback_accum = alpha
+                updated = true
             end
-        else
+        end
+
+        if not updated then
             local delta = flow:get_field("_FrameDelta") or 0.0
-            alpha = clamp(delta >= 1.0 and (delta - count) or delta, 0.0, 1.0)
+            if math.abs(delta - last_frame_delta) > 1e-6 then
+                last_frame_delta = delta
+                alpha = clamp(delta >= 1.0 and (delta - count) or delta, 0.0, 1.0)
+                fallback_accum = alpha
+                updated = true
+            end
+        end
+
+        if not updated then
+            alpha = fallback_accum
         end
     end,
     function(retval)
@@ -613,6 +699,16 @@ safe_hook(
     nil
 )
 
+local function resolve_cam_joint(tf)
+    if not tf then return nil end
+    local joints = tf:call("get_Joints")
+    if not joints then return nil end
+    if joints.get_size and joints:get_size() > 0 then
+        return joints:get_element(0)
+    end
+    return nil
+end
+
 safe_hook(
     "app.CameraBehavior",
     "OnLateUpdate",
@@ -630,16 +726,23 @@ safe_hook(
         if not cam_obj or not cam_comp then return retval end
         local tf = cam_obj:call("get_Transform")
         if not tf then return retval end
+        if not cam.joint or not cam.joint:call("get_Valid") then
+            cam.joint = resolve_cam_joint(tf)
+        end
 
         ensure_chronos_updated()
 
         if cam.last_tick ~= tick_id then
             cam.last_tick = tick_id
+            local has_joint = cam.joint ~= nil and cam.joint:call("get_Valid")
             local entry = {
                 tick = tick_id,
                 pos = copy_vec3(tf:call("get_Position")),
                 rot = copy_quat(tf:call("get_Rotation")),
                 fov = cam_comp:call("get_FOV"),
+                has_joint = has_joint,
+                j_lpos = has_joint and copy_vec3(cam.joint:call("get_LocalPosition")) or nil,
+                j_lrot = has_joint and copy_quat(cam.joint:call("get_LocalRotation")) or nil,
             }
             cam.history[tick_id] = entry
             cam.curr = entry
@@ -659,17 +762,29 @@ safe_hook(
         local curr_entry = cam.history[target_tick] or cam.curr
         local prev_entry = cam.history[target_tick - 1] or curr_entry
 
-        local is_cut = ((curr_entry.pos - prev_entry.pos):length() >= 2.5)
+        local root_cut = ((curr_entry.pos - prev_entry.pos):length() >= 2.5)
             or (math.abs(quat_dot(prev_entry.rot, curr_entry.rot)) < 0.90)
+        local joint_cut = (prev_entry.has_joint ~= curr_entry.has_joint)
+            or (curr_entry.has_joint and (((curr_entry.j_lpos - prev_entry.j_lpos):length() >= 2.5)
+                or (math.abs(quat_dot(prev_entry.j_lrot, curr_entry.j_lrot)) < 0.90)))
+        local is_cut = root_cut or joint_cut
 
         if interp_camera and not is_cut and not is_camera_frozen() and prev_entry.tick ~= curr_entry.tick then
             tf:call("set_Position", prev_entry.pos:lerp(curr_entry.pos, target_alpha))
             tf:call("set_Rotation", nlerp_quat(prev_entry.rot, curr_entry.rot, target_alpha))
             cam_comp:call("set_FOV", lerp(prev_entry.fov, curr_entry.fov, target_alpha))
+            if curr_entry.has_joint and prev_entry.has_joint and cam.joint and cam.joint:call("get_Valid") then
+                cam.joint:call("set_LocalPosition", prev_entry.j_lpos:lerp(curr_entry.j_lpos, target_alpha))
+                cam.joint:call("set_LocalRotation", nlerp_quat(prev_entry.j_lrot, curr_entry.j_lrot, target_alpha))
+            end
         else
             tf:call("set_Position", curr_entry.pos)
             tf:call("set_Rotation", curr_entry.rot)
             cam_comp:call("set_FOV", curr_entry.fov)
+            if curr_entry.has_joint and cam.joint and cam.joint:call("get_Valid") then
+                cam.joint:call("set_LocalPosition", curr_entry.j_lpos)
+                cam.joint:call("set_LocalRotation", curr_entry.j_lrot)
+            end
         end
 
         return retval
@@ -941,6 +1056,19 @@ safe_hook(
     nil
 )
 
+-- Prevent SF6 from disabling UIBattleAnnounceHud updates on 0-tick render subframes (fixes Round/Fight/KO running slow)
+safe_hook(
+    "app.UIBattleAnnounceHud",
+    "SetUpdateSelf(System.Boolean)",
+    function(args)
+        if not is_mod_active() then return end
+        if (sdk.to_int64(args[3]) % 256) == 0 and frames_since_last_tick <= 8 then
+            args[3] = sdk.to_ptr(1)
+        end
+    end,
+    nil
+)
+
 -- 6. Shader timer dt-scaling (WorkRateSystem) & ClothWave_Offset_Rate 0-tick hold
 local function get_shader_step_ratio()
     local dt = get_app_prop("get_ElapsedSecond")
@@ -1178,8 +1306,8 @@ local function sync_training_speed_from_obj(obj)
     if training_speed_60_mode == want_60 then return end
     training_speed_60_mode = want_60
     reset_all_state()
-    if auto_unlock_fps then
-        patch_flow_manager_fps(want_60 and 60 or target_fps)
+    if auto_unlock_fps and in_battle_main and materials_ready then
+        apply_effective_battle_fps()
     end
 end
 
@@ -1217,8 +1345,8 @@ safe_hook(
         if training_speed_60_mode then
             training_speed_60_mode = false
             reset_all_state()
-            if auto_unlock_fps then
-                patch_flow_manager_fps(target_fps)
+            if auto_unlock_fps and in_battle_main and materials_ready then
+                apply_effective_battle_fps()
             end
         end
         return retval
@@ -1376,7 +1504,11 @@ re.on_draw_ui(function()
         if imgui.button("Apply FPS") then
             fr_settings_patched = false
             reset_all_state()
-            patch_flow_manager_fps()
+            if in_battle_main and materials_ready then
+                apply_effective_battle_fps()
+            else
+                patch_flow_manager_fps(60, true)
+            end
         end
         imgui.same_line()
         if imgui.button("Reset Caches") then

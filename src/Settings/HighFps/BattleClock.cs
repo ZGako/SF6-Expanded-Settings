@@ -31,8 +31,12 @@ internal static class BattleClock
     private static bool _isSystemStop;
     private static bool _isP0Frozen;
     private static bool _isP1Frozen;
+    private static float _lastUpdaterRemainder = -1f;
+    private static float _lastFrameDelta = -1f;
+    private static float _fallbackAccum;
 
     internal static int TickId { get; private set; }
+    internal static int FramesSinceLastTick { get; private set; }
     internal static bool IsInUpdateFrame { get; private set; }
     internal static float Alpha { get; private set; } = 1f;
     internal static int VisTick { get; private set; } = -1;
@@ -150,21 +154,57 @@ internal static class BattleClock
 
             var count = (int)args[2];
             IsInUpdateFrame = count > 0;
-            if (count > 0) TickId++;
+            if (count > 0)
+            {
+                TickId++;
+                FramesSinceLastTick = 0;
+            }
+            else
+            {
+                FramesSinceLastTick++;
+            }
 
-            // Compute fractional progress toward the next 60Hz tick from the active fixed-step accumulator.
+            var dt = via.Application.ElapsedSecond;
+            if (dt > 0.0001f && dt < 0.05f)
+                _fallbackAccum += dt * 60f;
+            _fallbackAccum = count > 0
+                ? Math.Clamp(_fallbackAccum - count, 0f, 1f)
+                : Math.Clamp(_fallbackAccum, 0f, 1f);
+
+            // Compute fractional progress toward the next 60Hz tick from the active fixed-step accumulator,
+            // falling back to real elapsed time when BattleInputUpdater / _FrameDelta is dormant (intros, win poses).
+            var updated = false;
             if (_cachedFixedUpdate.IsEnableBattleInputUpdater)
             {
                 var updater = _cachedUpdater ??= _cachedFixedUpdate.updater;
                 if (updater != null && updater.FrameSec > 0f)
-                    Alpha = Math.Clamp(updater.RemainderTime / updater.FrameSec, 0f, 1f);
+                {
+                    var rem = updater.RemainderTime;
+                    if (MathF.Abs(rem - _lastUpdaterRemainder) > 1e-6f)
+                    {
+                        _lastUpdaterRemainder = rem;
+                        Alpha = Math.Clamp(rem / updater.FrameSec, 0f, 1f);
+                        _fallbackAccum = Alpha;
+                        updated = true;
+                    }
+                }
             }
-            else
+
+            if (!updated)
             {
                 var delta = _cachedFixedUpdate._FrameDelta;
-                // Handle both orderings: whether bFixedUpdate subtracts count before or after updateFrame(count)
-                Alpha = Math.Clamp(delta >= 1f ? delta - count : delta, 0f, 1f);
+                if (MathF.Abs(delta - _lastFrameDelta) > 1e-6f)
+                {
+                    _lastFrameDelta = delta;
+                    // Handle both orderings: whether bFixedUpdate subtracts count before or after updateFrame(count)
+                    Alpha = Math.Clamp(delta >= 1f ? delta - count : delta, 0f, 1f);
+                    _fallbackAccum = Alpha;
+                    updated = true;
+                }
             }
+
+            if (!updated)
+                Alpha = _fallbackAccum;
         }
         catch (Exception ex)
         {
@@ -198,7 +238,11 @@ internal static class BattleClock
         _cachedFixedUpdateAddr = 0;
         _cachedFixedUpdate = null;
         _cachedUpdater = null;
+        _lastUpdaterRemainder = -1f;
+        _lastFrameDelta = -1f;
+        _fallbackAccum = 0f;
         TickId = 0;
+        FramesSinceLastTick = 0;
         IsInUpdateFrame = false;
         Alpha = 1f;
         VisTick = -1;
