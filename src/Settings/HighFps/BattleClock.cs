@@ -118,9 +118,8 @@ internal static class BattleClock
 
     private static float ReadPlayerDelta(ManagedObject chronosMo, object[] arg)
     {
-        if (ChronosGetDelta == null) return 1f;
-        var boxed = ChronosGetDelta.InvokeBoxed(typeof(float), chronosMo, arg);
-        return boxed is float f ? f : 1f;
+        // REFramework Method.Invoke returns System.Single promoted to 64-bit double in InvokeRet.
+        return ChronosGetDelta != null ? (float)ChronosGetDelta.Invoke(chronosMo, arg).Double : 1f;
     }
 
     private static ManagedObject? GetChronosManagedObject()

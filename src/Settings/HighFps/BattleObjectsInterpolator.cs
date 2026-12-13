@@ -56,8 +56,8 @@ internal static class BattleObjectsInterpolator
             {
                 state.LastTickId = tickId;
 
-                var pos = HighFpsMath.ReadVec3(state.Transform.Position);
-                var rot = HighFpsMath.ReadQuat(state.Transform.Rotation);
+                var pos = NativeTransform.GetPosition(state.Transform);
+                var rot = NativeTransform.GetRotation(state.Transform);
 
                 if (state.HasTransformState)
                 {
@@ -82,11 +82,10 @@ internal static class BattleObjectsInterpolator
             if (distSq >= MaxProjStepSq) return;
 
             if (distSq > MinPosStepSq)
-                state.Transform.Position = state.Scratch.WriteVec3(Vector3.Lerp(state.PrevPos, state.CurrPos, alpha));
+                NativeTransform.SetPosition(state.Transform, Vector3.Lerp(state.PrevPos, state.CurrPos, alpha));
 
             if (HighFpsMath.AbsDot(state.PrevRot, state.CurrRot) < MaxRotAbsDot)
-                state.Transform.Rotation =
-                    state.Scratch.WriteQuat(HighFpsMath.Nlerp(state.PrevRot, state.CurrRot, alpha));
+                NativeTransform.SetRotation(state.Transform, HighFpsMath.Nlerp(state.PrevRot, state.CurrRot, alpha));
         }
         catch (Exception ex)
         {
@@ -278,7 +277,6 @@ internal static class BattleObjectsInterpolator
     private sealed class ProjectileState(ulong address) : ITrackedEntityState
     {
         public readonly app.ProjectileBehavior Behavior = MemoryHelpers.GetAddressAs<app.ProjectileBehavior>(address);
-        public readonly NativeTransformScratch Scratch = new();
         public Vector3 CurrPos;
         public Quaternion CurrRot;
         public bool HasTransformState;
@@ -291,7 +289,9 @@ internal static class BattleObjectsInterpolator
 
         public void ResetState()
         {
-            Scratch.Clear();
+            HasTransformState = false;
+            LastTickId = -1;
+            Transform = null;
         }
     }
 

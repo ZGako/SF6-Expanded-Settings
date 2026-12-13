@@ -16,8 +16,6 @@ internal static class CameraInterpolator
 
     private static readonly object _camLock = new();
     private static readonly CamSnapshot[] _history = new CamSnapshot[8];
-    private static readonly NativeTransformScratch _scratch = new();
-    private static readonly NativeTransformScratch _jointScratch = new();
 
     private static ulong _cachedCamAddr;
     private static app.CameraBehavior? _cachedBehavior;
@@ -97,12 +95,12 @@ internal static class CameraInterpolator
                     var snap = new CamSnapshot
                     {
                         Tick = tickId,
-                        Pos = HighFpsMath.ReadVec3(_cachedTransform.Position),
-                        Rot = HighFpsMath.ReadQuat(_cachedTransform.Rotation),
+                        Pos = NativeTransform.GetPosition(_cachedTransform),
+                        Rot = NativeTransform.GetRotation(_cachedTransform),
                         Fov = _cachedCameraComp.FOV,
                         HasJoint = hasJoint,
-                        JointLocalPos = hasJoint ? HighFpsMath.ReadVec3(_cachedCamJoint!.LocalPosition) : Vector3.Zero,
-                        JointLocalRot = hasJoint ? HighFpsMath.ReadQuat(_cachedCamJoint!.LocalRotation) : Quaternion.Identity
+                        JointLocalPos = hasJoint ? NativeTransform.GetLocalPosition(_cachedCamJoint!) : Vector3.Zero,
+                        JointLocalRot = hasJoint ? NativeTransform.GetLocalRotation(_cachedCamJoint!) : Quaternion.Identity
                     };
                     _history[tickId & HistoryMask] = snap;
                     _latest = snap;
@@ -132,28 +130,26 @@ internal static class CameraInterpolator
 
                 if (!isCut && !BattleClock.IsCameraFrozen && prev.Tick != curr.Tick)
                 {
-                    _cachedTransform.Position = _scratch.WriteVec3(Vector3.Lerp(prev.Pos, curr.Pos, targetAlpha));
-                    _cachedTransform.Rotation =
-                        _scratch.WriteQuat(HighFpsMath.Nlerp(prev.Rot, curr.Rot, targetAlpha));
+                    NativeTransform.SetPosition(_cachedTransform, Vector3.Lerp(prev.Pos, curr.Pos, targetAlpha));
+                    NativeTransform.SetRotation(_cachedTransform, HighFpsMath.Nlerp(prev.Rot, curr.Rot, targetAlpha));
                     _cachedCameraComp.FOV = prev.Fov + (curr.Fov - prev.Fov) * targetAlpha;
                     if (curr.HasJoint && prev.HasJoint && _cachedCamJoint != null && _cachedCamJoint.Valid)
                     {
-                        _cachedCamJoint.LocalPosition =
-                            _jointScratch.WriteVec3(Vector3.Lerp(prev.JointLocalPos, curr.JointLocalPos, targetAlpha));
-                        _cachedCamJoint.LocalRotation =
-                            _jointScratch.WriteQuat(HighFpsMath.Nlerp(prev.JointLocalRot, curr.JointLocalRot,
-                                targetAlpha));
+                        NativeTransform.SetLocalPosition(_cachedCamJoint,
+                            Vector3.Lerp(prev.JointLocalPos, curr.JointLocalPos, targetAlpha));
+                        NativeTransform.SetLocalRotation(_cachedCamJoint,
+                            HighFpsMath.Nlerp(prev.JointLocalRot, curr.JointLocalRot, targetAlpha));
                     }
                 }
                 else
                 {
-                    _cachedTransform.Position = _scratch.WriteVec3(curr.Pos);
-                    _cachedTransform.Rotation = _scratch.WriteQuat(curr.Rot);
+                    NativeTransform.SetPosition(_cachedTransform, curr.Pos);
+                    NativeTransform.SetRotation(_cachedTransform, curr.Rot);
                     _cachedCameraComp.FOV = curr.Fov;
                     if (curr.HasJoint && _cachedCamJoint != null && _cachedCamJoint.Valid)
                     {
-                        _cachedCamJoint.LocalPosition = _jointScratch.WriteVec3(curr.JointLocalPos);
-                        _cachedCamJoint.LocalRotation = _jointScratch.WriteQuat(curr.JointLocalRot);
+                        NativeTransform.SetLocalPosition(_cachedCamJoint, curr.JointLocalPos);
+                        NativeTransform.SetLocalRotation(_cachedCamJoint, curr.JointLocalRot);
                     }
                 }
             }
@@ -180,8 +176,6 @@ internal static class CameraInterpolator
             _cachedTransform = null;
             _cachedCamJoint = null;
             _cachedCameraComp = null;
-            _scratch.Clear();
-            _jointScratch.Clear();
             ClearHistoryLocked();
         }
 

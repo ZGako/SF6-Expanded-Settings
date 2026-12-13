@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace SF6_EXS.Settings.HighFps;
 
@@ -7,16 +9,6 @@ namespace SF6_EXS.Settings.HighFps;
 /// </summary>
 internal static class HighFpsMath
 {
-    internal static Vector3 ReadVec3(via.vec3 v)
-    {
-        return new Vector3(v.x, v.y, v.z);
-    }
-
-    internal static Quaternion ReadQuat(via.Quaternion q)
-    {
-        return new Quaternion(q.x, q.y, q.z, q.w);
-    }
-
     internal static float AbsDot(Quaternion a, Quaternion b)
     {
         return MathF.Abs(Quaternion.Dot(a, b));
@@ -38,50 +30,152 @@ internal static class HighFpsMath
 }
 
 /// <summary>
-///     Per-entity reusable native <see cref="via.vec3" /> and <see cref="via.Quaternion" /> scratch buffers.
-///     Kept per instance rather than static because RE Engine updates entities concurrently across worker threads.
+///     Reads and writes <see cref="via.Transform" /> and <see cref="via.Joint" /> vectors/quaternions directly
+///     via cached <see cref="REFrameworkNET.Method" /> calls, bypassing <see cref="REFrameworkNET.ValueType" />.
+///     <para>
+///         <see cref="REFrameworkNET.ValueType" /> stores its backing bytes in a movable managed array whose pin
+///         expires before native/JIT reads/writes complete, allowing GC compaction on concurrent worker threads
+///         to corrupt the managed heap with stale pointer writes. Using stack-allocated <see cref="InvokeRet" />
+///         for reads and a Pinned Object Heap (POH) scratch buffer passed as <see cref="IntPtr" /> for writes
+///         prevents GC relocation and avoids per-call heap allocations.
+///     </para>
 /// </summary>
-internal sealed class NativeTransformScratch
+internal static class NativeTransform
 {
-    private via.Quaternion? _quat;
-    private REFrameworkNET.ValueType? _quatVt;
-    private via.vec3? _vec3;
-    private REFrameworkNET.ValueType? _vec3Vt;
+    private static readonly REFrameworkNET.Method? GetPosMethod = via.Transform.REFType.GetMethod("get_Position");
+    private static readonly REFrameworkNET.Method? SetPosMethod = via.Transform.REFType.GetMethod("set_Position");
+    private static readonly REFrameworkNET.Method? GetRotMethod = via.Transform.REFType.GetMethod("get_Rotation");
+    private static readonly REFrameworkNET.Method? SetRotMethod = via.Transform.REFType.GetMethod("set_Rotation");
 
-    internal via.vec3 WriteVec3(Vector3 v)
+    private static readonly REFrameworkNET.Method? GetJointLocalPosMethod =
+        via.Joint.REFType.GetMethod("get_LocalPosition");
+
+    private static readonly REFrameworkNET.Method? SetJointLocalPosMethod =
+        via.Joint.REFType.GetMethod("set_LocalPosition");
+
+    private static readonly REFrameworkNET.Method? GetJointLocalRotMethod =
+        via.Joint.REFType.GetMethod("get_LocalRotation");
+
+    private static readonly REFrameworkNET.Method? SetJointLocalRotMethod =
+        via.Joint.REFType.GetMethod("set_LocalRotation");
+
+    private static readonly object[] EmptyArgs = [];
+
+    [ThreadStatic] private static ThreadScratch? _scratch;
+
+    static NativeTransform()
     {
-        if (_vec3 == null)
+        if (GetPosMethod == null || SetPosMethod == null ||
+            GetRotMethod == null || SetRotMethod == null ||
+            GetJointLocalPosMethod == null || SetJointLocalPosMethod == null ||
+            GetJointLocalRotMethod == null || SetJointLocalRotMethod == null)
         {
-            _vec3Vt = via.vec3.REFType.CreateValueType();
-            _vec3 = _vec3Vt.As<via.vec3>();
+            API.LogError(
+                $"[NativeTransform] Missing cached method(s): " +
+                $"tf({GetPosMethod != null},{SetPosMethod != null},{GetRotMethod != null},{SetRotMethod != null}) " +
+                $"joint({GetJointLocalPosMethod != null},{SetJointLocalPosMethod != null},{GetJointLocalRotMethod != null},{SetJointLocalRotMethod != null})");
         }
-
-        _vec3.x = v.X;
-        _vec3.y = v.Y;
-        _vec3.z = v.Z;
-        return _vec3;
     }
 
-    internal via.Quaternion WriteQuat(Quaternion q)
+    internal static Vector3 GetPosition(via.Transform tf)
     {
-        if (_quat == null)
-        {
-            _quatVt = via.Quaternion.REFType.CreateValueType();
-            _quat = _quatVt.As<via.Quaternion>();
-        }
-
-        _quat.x = q.X;
-        _quat.y = q.Y;
-        _quat.z = q.Z;
-        _quat.w = q.W;
-        return _quat;
+        if (GetPosMethod == null) return Vector3.Zero;
+        var ret = GetPosMethod.Invoke(Unwrap(tf), EmptyArgs);
+        return Unsafe.ReadUnaligned<Vector3>(ref ret.Bytes);
     }
 
-    internal void Clear()
+    internal static Quaternion GetRotation(via.Transform tf)
     {
-        _vec3 = null;
-        _vec3Vt = null;
-        _quat = null;
-        _quatVt = null;
+        if (GetRotMethod == null) return Quaternion.Identity;
+        var ret = GetRotMethod.Invoke(Unwrap(tf), EmptyArgs);
+        return Unsafe.ReadUnaligned<Quaternion>(ref ret.Bytes);
+    }
+
+    internal static void SetPosition(via.Transform tf, Vector3 v)
+    {
+        if (SetPosMethod == null) return;
+        var scratch = _scratch ??= new ThreadScratch();
+        scratch.WriteVec3(v);
+        SetPosMethod.Invoke(Unwrap(tf), scratch.VecArg);
+        GC.KeepAlive(scratch);
+    }
+
+    internal static void SetRotation(via.Transform tf, Quaternion q)
+    {
+        if (SetRotMethod == null) return;
+        var scratch = _scratch ??= new ThreadScratch();
+        scratch.WriteQuat(q);
+        SetRotMethod.Invoke(Unwrap(tf), scratch.QuatArg);
+        GC.KeepAlive(scratch);
+    }
+
+    internal static Vector3 GetLocalPosition(via.Joint joint)
+    {
+        if (GetJointLocalPosMethod == null) return Vector3.Zero;
+        var ret = GetJointLocalPosMethod.Invoke(Unwrap(joint), EmptyArgs);
+        return Unsafe.ReadUnaligned<Vector3>(ref ret.Bytes);
+    }
+
+    internal static Quaternion GetLocalRotation(via.Joint joint)
+    {
+        if (GetJointLocalRotMethod == null) return Quaternion.Identity;
+        var ret = GetJointLocalRotMethod.Invoke(Unwrap(joint), EmptyArgs);
+        return Unsafe.ReadUnaligned<Quaternion>(ref ret.Bytes);
+    }
+
+    internal static void SetLocalPosition(via.Joint joint, Vector3 v)
+    {
+        if (SetJointLocalPosMethod == null) return;
+        var scratch = _scratch ??= new ThreadScratch();
+        scratch.WriteVec3(v);
+        SetJointLocalPosMethod.Invoke(Unwrap(joint), scratch.VecArg);
+        GC.KeepAlive(scratch);
+    }
+
+    internal static void SetLocalRotation(via.Joint joint, Quaternion q)
+    {
+        if (SetJointLocalRotMethod == null) return;
+        var scratch = _scratch ??= new ThreadScratch();
+        scratch.WriteQuat(q);
+        SetJointLocalRotMethod.Invoke(Unwrap(joint), scratch.QuatArg);
+        GC.KeepAlive(scratch);
+    }
+
+    private static object Unwrap(object proxy)
+    {
+        return (proxy is IProxy p ? p.GetInstance() : null) ?? proxy;
+    }
+
+    private sealed class ThreadScratch
+    {
+        private readonly byte[] _pohBuffer = GC.AllocateArray<byte>(48, true);
+        private readonly int _quatOffset;
+        private readonly int _vecOffset;
+        public readonly object[] QuatArg;
+        public readonly object[] VecArg;
+
+        public ThreadScratch()
+        {
+            var baseAddr = (nuint)Marshal.UnsafeAddrOfPinnedArrayElement(_pohBuffer, 0);
+            var aligned = (baseAddr + 15u) & ~(nuint)15u;
+            _vecOffset = (int)(aligned - baseAddr);
+            _quatOffset = _vecOffset + 16;
+            VecArg = [(IntPtr)(nint)aligned];
+            QuatArg = [(IntPtr)(nint)(aligned + 16u)];
+        }
+
+        public void WriteVec3(Vector3 v)
+        {
+            Unsafe.WriteUnaligned(
+                ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_pohBuffer), _vecOffset),
+                new Vector4(v.X, v.Y, v.Z, 0f));
+        }
+
+        public void WriteQuat(Quaternion q)
+        {
+            Unsafe.WriteUnaligned(
+                ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_pohBuffer), _quatOffset),
+                q);
+        }
     }
 }

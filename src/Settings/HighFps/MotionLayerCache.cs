@@ -71,9 +71,10 @@ internal sealed class MotionLayerCache
     internal bool Apply(float alpha)
     {
         var appliedAny = false;
-        for (var i = 0; i < _layers.Length; i++)
+        var layers = _layers;
+        for (var i = 0; i < layers.Length; i++)
         {
-            ref readonly var entry = ref _layers[i];
+            ref readonly var entry = ref layers[i];
             if (!entry.HasState || entry.Layer == null) continue;
 
             // Interpolate forward frame progression while skipping animation loops/rewinds.

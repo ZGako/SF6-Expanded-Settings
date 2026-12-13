@@ -48,8 +48,8 @@ internal static class FighterInterpolator
             {
                 state.LastTickId = tickId;
 
-                var pos = HighFpsMath.ReadVec3(state.Transform.Position);
-                var rot = HighFpsMath.ReadQuat(state.Transform.Rotation);
+                var pos = NativeTransform.GetPosition(state.Transform);
+                var rot = NativeTransform.GetRotation(state.Transform);
 
                 if (state.HasTransformState)
                 {
@@ -74,11 +74,10 @@ internal static class FighterInterpolator
             var alpha = BattleClock.Alpha;
 
             if (Vector3.DistanceSquared(state.PrevPos, state.CurrPos) < MaxPosStepSq)
-                state.Transform.Position = state.Scratch.WriteVec3(Vector3.Lerp(state.PrevPos, state.CurrPos, alpha));
+                NativeTransform.SetPosition(state.Transform, Vector3.Lerp(state.PrevPos, state.CurrPos, alpha));
 
             if (HighFpsMath.AbsDot(state.PrevRot, state.CurrRot) > MinRotAbsDot)
-                state.Transform.Rotation =
-                    state.Scratch.WriteQuat(HighFpsMath.Nlerp(state.PrevRot, state.CurrRot, alpha));
+                NativeTransform.SetRotation(state.Transform, HighFpsMath.Nlerp(state.PrevRot, state.CurrRot, alpha));
 
             state.MotionLayers.Apply(alpha);
         }
@@ -103,7 +102,6 @@ internal static class FighterInterpolator
                 if (_fighters[i].Address == addr)
                 {
                     _fighters[i].MotionLayers.Reset();
-                    _fighters[i].Scratch.Clear();
                     _fighters.RemoveAt(i);
                     removed = true;
                 }
@@ -147,10 +145,7 @@ internal static class FighterInterpolator
         lock (_fightersLock)
         {
             for (var i = 0; i < _fighters.Count; i++)
-            {
                 _fighters[i].MotionLayers.Reset();
-                _fighters[i].Scratch.Clear();
-            }
 
             _fighters.Clear();
             _fightersSnapshot = [];
@@ -162,7 +157,6 @@ internal static class FighterInterpolator
     private sealed class FighterState
     {
         public readonly MotionLayerCache MotionLayers = new();
-        public readonly NativeTransformScratch Scratch = new();
         public ulong Address;
         public app.PlayerBehavior? Behavior;
         public Vector3 CurrPos;
