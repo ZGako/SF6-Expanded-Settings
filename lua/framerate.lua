@@ -14,6 +14,7 @@ local fr_settings_patched = false
 local in_battle_main = false
 local high_fps_hooks_enabled = false
 local training_speed_60_mode = false
+local battle_pause_60_mode = false
 local battle_fps_applied = false
 local materials_ready = false
 
@@ -371,7 +372,7 @@ local function set_high_fps_hooks_enabled(on)
 end
 
 local function get_effective_target_fps()
-    return training_speed_60_mode and 60 or target_fps
+    return (training_speed_60_mode or battle_pause_60_mode) and 60 or target_fps
 end
 
 local function patch_flow_manager_fps(override_fps, skip_apply)
@@ -407,7 +408,7 @@ local function patch_flow_manager_fps(override_fps, skip_apply)
             fm:call("applyFrameRate")
             set_app_fixed_framerate(applied_fps == 60)
             local max_fps = get_app_prop("get_MaxFps") or 60.0
-            local is_high = battle_fps_applied and (max_fps > 60.0) and (not training_speed_60_mode)
+            local is_high = battle_fps_applied and (max_fps > 60.0) and (not training_speed_60_mode) and (not battle_pause_60_mode)
             set_high_fps_hooks_enabled(is_high)
             set_havok_fps((is_high and fix_havok_fps) and math.floor(max_fps + 0.5) or 60)
         end
@@ -447,6 +448,9 @@ safe_hook(
             if training_speed_60_mode then
                 training_speed_60_mode = false
             end
+            if battle_pause_60_mode then
+                battle_pause_60_mode = false
+            end
             if auto_unlock_fps and (not fr_settings_patched or applied_fps ~= 60) then
                 patch_flow_manager_fps(60, true)
             end
@@ -475,7 +479,7 @@ safe_hook(
         end
 
         local max_fps = get_app_prop("get_MaxFps") or 60.0
-        local is_high = is_bm and battle_fps_applied and (max_fps > 60.0) and (not training_speed_60_mode)
+        local is_high = is_bm and battle_fps_applied and (max_fps > 60.0) and (not training_speed_60_mode) and (not battle_pause_60_mode)
         set_high_fps_hooks_enabled(is_high)
         set_havok_fps((is_high and fix_havok_fps) and math.floor(max_fps + 0.5) or 60)
         return retval
@@ -490,6 +494,8 @@ safe_hook(
         in_battle_main = false
         battle_fps_applied = false
         materials_ready = false
+        training_speed_60_mode = false
+        battle_pause_60_mode = false
         set_high_fps_hooks_enabled(false)
         if auto_unlock_fps then
             patch_flow_manager_fps(60, true)
@@ -1342,8 +1348,9 @@ safe_hook(
     "bDispose",
     nil,
     function(retval)
-        if training_speed_60_mode then
+        if training_speed_60_mode or battle_pause_60_mode then
             training_speed_60_mode = false
+            battle_pause_60_mode = false
             reset_all_state()
             if auto_unlock_fps and in_battle_main and materials_ready then
                 apply_effective_battle_fps()
@@ -1351,6 +1358,31 @@ safe_hook(
         end
         return retval
     end
+)
+
+safe_hook(
+    "app.training.tf_OtherSetting.FuncData",
+    "SetPause(System.Boolean, System.Boolean, System.Int32, System.Boolean, System.Boolean)",
+    function(args)
+        local is_active = (sdk.to_int64(args[3]) % 256) ~= 0
+        local is_menu_opened = (sdk.to_int64(args[7]) % 256) ~= 0
+        local want_60
+        if not is_active then
+            want_60 = false
+        elseif not is_menu_opened then
+            want_60 = true
+        else
+            return
+        end
+
+        if battle_pause_60_mode == want_60 then return end
+        battle_pause_60_mode = want_60
+        reset_all_state()
+        if auto_unlock_fps and in_battle_main and materials_ready then
+            apply_effective_battle_fps()
+        end
+    end,
+    nil
 )
 
 -- 8. Pause/battle rising-edge trigger synthesis scoped to 60Hz battle ticks & UpdatePauseMenu

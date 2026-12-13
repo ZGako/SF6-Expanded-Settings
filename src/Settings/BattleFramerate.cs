@@ -8,6 +8,14 @@ using SF6_Plugin_Core.UI.OptionsSettings.Requests;
 
 namespace SF6_EXS.Settings;
 
+[Flags]
+internal enum Vanilla60Reason
+{
+    None = 0,
+    TrainingSpeed = 1 << 0,
+    BattlePause = 1 << 1
+}
+
 /// <summary>
 ///     Applies the configured Fighting Ground battle target frame rate and coordinates the >60 FPS
 ///     decoupled-rendering fixes (fixed-step timing/interpolation, Havok cloth rate, and battle resets).
@@ -22,7 +30,7 @@ public static class BattleFramerate
 
     private static bool _isInitialized;
     private static bool _isHighFpsHooksEnabled;
-    private static bool _forceVanilla60;
+    private static Vanilla60Reason _forceVanilla60Reasons;
     private static bool _isInBattleMain;
     private static bool _isBattleFpsApplied;
     private static bool _materialsReady;
@@ -203,7 +211,7 @@ public static class BattleFramerate
             {
                 _isBattleFpsApplied = false;
                 _materialsReady = false;
-                if (_forceVanilla60) _forceVanilla60 = false;
+                _forceVanilla60Reasons = Vanilla60Reason.None;
                 UpdateBFlowFrameRateSettings(60);
                 SetHighFpsHooksEnabled(false);
             }
@@ -377,18 +385,24 @@ public static class BattleFramerate
         bFlow.applyFrameRate();
     }
 
-    internal static void SetForceVanilla60(bool force60)
+    internal static void SetForceVanilla60(Vanilla60Reason reason, bool force60)
     {
-        if (!_isInitialized || _forceVanilla60 == force60) return;
-        _forceVanilla60 = force60;
+        if (!_isInitialized) return;
 
-        if (_isInBattleMain && _materialsReady)
+        var next = force60 ? _forceVanilla60Reasons | reason : _forceVanilla60Reasons & ~reason;
+        if (next == _forceVanilla60Reasons) return;
+
+        var wasForced = _forceVanilla60Reasons != Vanilla60Reason.None;
+        _forceVanilla60Reasons = next;
+        var isForced = _forceVanilla60Reasons != Vanilla60Reason.None;
+
+        if (wasForced != isForced && _isInBattleMain && _materialsReady)
             ApplyEffectiveBattleFrameRate();
     }
 
     private static int GetEffectiveTargetFps()
     {
-        return _forceVanilla60 ? 60 : ModConfig.Instance?.BattleFramerate ?? 60;
+        return _forceVanilla60Reasons != Vanilla60Reason.None ? 60 : ModConfig.Instance?.BattleFramerate ?? 60;
     }
 
     private static void OnBFlowManagerReady()
@@ -428,7 +442,7 @@ public static class BattleFramerate
         if (!_isInitialized) return;
 
         _isInitialized = false;
-        _forceVanilla60 = false;
+        _forceVanilla60Reasons = Vanilla60Reason.None;
         _isInBattleMain = false;
         _isBattleFpsApplied = false;
         _materialsReady = false;
