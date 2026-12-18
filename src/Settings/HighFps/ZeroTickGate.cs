@@ -2,7 +2,8 @@ namespace SF6_EXS.Settings.HighFps;
 
 /// <summary>
 ///     Skips duplicate 0-tick render updates for battle audio, DR/DI afterimage buffering,
-///     player VFX requests, and actor material effects (e.g. Drive/OD/Burnout glow flicker).
+///     player VFX requests, actor material effects (e.g. Drive/OD/Burnout glow flicker),
+///     and cinematic super timeline lighting updates.
 /// </summary>
 internal static class ZeroTickGate
 {
@@ -73,6 +74,17 @@ internal static class ZeroTickGate
         if ((args[2] & 0xFF) == 0 && BattleClock.FramesSinceLastTick <= 8)
             args[2] = 1;
         return PreHookResult.Continue;
+    }
+
+    // Prevent BattleTimeLineManager.TimeLineUpdate from turning directional/follow lights OFF
+    // on 0-tick render subframes while a cinematic super's light blend is ramping at 60Hz.
+    [MethodHook(typeof(app.esports.BattleTimeLineManager), "TimeLineUpdate", MethodHookType.Pre)]
+    public static PreHookResult OnTimeLineUpdatePre(Span<ulong> args)
+    {
+        if (!BattleFramerate.IsHighFpsHooksEnabled) return PreHookResult.Continue;
+        return BattleClock.FramesSinceLastTick is > 0 and <= 8
+            ? PreHookResult.Skip
+            : PreHookResult.Continue;
     }
 
     internal static void RemovePlayer(ulong addr)

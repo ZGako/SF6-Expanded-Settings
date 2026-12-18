@@ -29,6 +29,7 @@ local fix_audio = true
 local fix_afterimage = true
 local fix_player_vfx = true
 local fix_vfx_material = true
+local fix_super_lighting = true
 local fix_input_triggers = true
 local auto_60_on_training_speed = true
 local fix_havok_fps = true
@@ -972,7 +973,7 @@ safe_hook(
     nil
 )
 
--- 5. Zero-tick gating: skip duplicate audio, DR/DI afterimages, player VFX, and material glow clears on 0-tick frames
+-- 5. Zero-tick gating: skip duplicate audio, DR/DI afterimages, player VFX, material glow clears, and super timeline lighting on 0-tick frames
 safe_hook(
     "app.sound.SoundBattleManager",
     "updateBattleSound",
@@ -1070,6 +1071,19 @@ safe_hook(
         if not is_mod_active() then return end
         if (sdk.to_int64(args[3]) % 256) == 0 and frames_since_last_tick <= 8 then
             args[3] = sdk.to_ptr(1)
+        end
+    end,
+    nil
+)
+
+-- Prevent BattleTimeLineManager.TimeLineUpdate from turning directional/follow lights OFF
+-- on 0-tick render subframes while a cinematic super's light blend is ramping at 60Hz
+safe_hook(
+    "app.esports.BattleTimeLineManager",
+    "TimeLineUpdate",
+    function(args)
+        if fix_super_lighting and is_mod_active() and frames_since_last_tick > 0 and frames_since_last_tick <= 8 then
+            return sdk.PreHookResult.SKIP_ORIGINAL
         end
     end,
     nil
@@ -1559,6 +1573,7 @@ re.on_draw_ui(function()
             _, fix_afterimage = imgui.checkbox("Fix DR/DI Afterimages", fix_afterimage)
             _, fix_player_vfx = imgui.checkbox("Fix Player VFX Requests", fix_player_vfx)
             _, fix_vfx_material = imgui.checkbox("Fix Drive/OD/Burnout Glow Flicker", fix_vfx_material)
+            _, fix_super_lighting = imgui.checkbox("Fix Super Lighting / Smoke Flicker", fix_super_lighting)
             _, fix_workrate_shader_smooth = imgui.checkbox("Scale WorkRateSystem Shader Timers", fix_workrate_shader_smooth)
             _, fix_cloth_wave_hold = imgui.checkbox("Hold ClothWave_Offset_Rate on 0-Tick", fix_cloth_wave_hold)
             _, fix_havok_fps = imgui.checkbox("Sync Havok Cloth FPS", fix_havok_fps)
