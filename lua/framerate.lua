@@ -687,6 +687,23 @@ safe_hook(
     nil
 )
 
+-- Compensate for fighter poses being interpolated up to 1 tick behind (1 - alpha) so fast downward
+-- impacts (e.g. Akuma's round-win fist slam) don't miss EPVStandard.checkLanding's terrain raycast
+safe_hook(
+    "via.effect.script.EPVStandard",
+    "checkLanding",
+    function(args)
+        if not interp_fighters or not is_mod_active() then return end
+        local rewind = 1.0 - alpha
+        if rewind <= 0.01 then return end
+        local dist = sdk.to_float(args[5])
+        if dist > 0.0 and dist < 5.0 then
+            args[5] = sdk.float_to_ptr(dist + 1.2 * rewind)
+        end
+    end,
+    nil
+)
+
 -- 3. Battle camera: gate UpdateBattle pursuit smoothing to 60Hz and interpolate OnLateUpdate phase-synced to fighters
 safe_hook(
     "app.CameraBehavior",

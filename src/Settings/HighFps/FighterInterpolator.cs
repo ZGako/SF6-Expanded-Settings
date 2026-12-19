@@ -112,6 +112,23 @@ internal static class FighterInterpolator
         return PreHookResult.Continue;
     }
 
+    // Compensate for fighter poses being interpolated up to 1 tick behind (1 - Alpha) so fast downward
+    // impacts (e.g. Akuma's round-win fist slam) don't miss EPVStandard.checkLanding's terrain raycast.
+    [MethodHook(typeof(via.effect.script.EPVStandard), "checkLanding", MethodHookType.Pre)]
+    public static PreHookResult OnCheckLandingPre(Span<ulong> args)
+    {
+        if (!BattleFramerate.IsHighFpsHooksEnabled || args.Length < 5) return PreHookResult.Continue;
+
+        var rewind = 1f - BattleClock.Alpha;
+        if (rewind <= 0.01f) return PreHookResult.Continue;
+
+        var dist = BitConverter.UInt32BitsToSingle((uint)args[4]);
+        if (dist > 0f && dist < 5f)
+            args[4] = BitConverter.SingleToUInt32Bits(dist + 1.2f * rewind);
+
+        return PreHookResult.Continue;
+    }
+
     private static FighterState GetOrCreateFighter(ulong addr)
     {
         var snapshot = _fightersSnapshot;
